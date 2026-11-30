@@ -697,11 +697,18 @@ export const LogView: React.FC = () => {
     );
     if (reps > 0 && meta.defaultAutoStartRestTimer && !isIntermediateInGroup) {
       const preset = presets.find((p) => p.presetUuid === draft.presetUuid);
-      const restSec = preset?.defaultTimer
-        ? Math.max(0, Number(preset.defaultTimer.restSec ?? 0))
-        : 60;
+      const restSec =
+        currentEx?.restSecOverride !== undefined
+          ? Math.max(0, Number(currentEx.restSecOverride))
+          : preset?.defaultTimer
+          ? Math.max(0, Number(preset.defaultTimer.restSec ?? 0))
+          : 60;
       if (restSec > 0) {
-        startRestTimer(restSec);
+        startRestTimer(restSec, {
+          skipPrep: true,
+          sessionLabel: draft.workoutTitleSnapshot,
+          activeExerciseNames: currentEx?.exerciseName ? [currentEx.exerciseName] : undefined,
+        });
       }
     }
   };
@@ -809,7 +816,7 @@ export const LogView: React.FC = () => {
   return (
     <div
       className={`space-y-4 min-w-0 max-w-full ${
-        timer.isOpen ? 'pb-48 md:pb-36' : 'pb-24'
+        timer.isFocusMode ? 'pb-4' : timer.isOpen ? 'pb-48 md:pb-36' : 'pb-24'
       }`}
     >
       {/* Toast Notification */}
@@ -1574,14 +1581,29 @@ export const LogView: React.FC = () => {
                               data-tooltip="Load preset timer settings into live timer"
                               title="Load preset timer settings into live timer"
                               onClick={() => {
+                                const exNames = draft.exercises
+                                  .map((e) => e.exerciseName)
+                                  .filter(Boolean);
                                 if (preset.defaultTimer?.mode === 'circuit') {
+                                  const isRotating =
+                                    preset.formatMode === 'emom_complex' &&
+                                    preset.defaultTimer.emomMode === 'rotating';
                                   startCircuitTimer(
                                     preset.defaultTimer.rounds ?? 15,
                                     preset.defaultTimer.workSec ?? 60,
-                                    preset.defaultTimer.restSec ?? 0
+                                    preset.defaultTimer.restSec ?? 0,
+                                    {
+                                      sessionLabel: preset.title,
+                                      activeExerciseNames: exNames,
+                                      rotateExercisesPerRound: isRotating,
+                                    }
                                   );
                                 } else {
-                                  startRestTimer(preset.defaultTimer?.restSec || 0);
+                                  startRestTimer(preset.defaultTimer?.restSec || 0, {
+                                    isWorkCountdown: preset.formatMode === 'amrap',
+                                    sessionLabel: preset.title,
+                                    activeExerciseNames: exNames,
+                                  });
                                 }
                                 triggerToast(`Loaded ${preset.title} timer`);
                               }}
@@ -1836,7 +1858,13 @@ export const LogView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    startRestTimer(amrapTimeCapMin * 60);
+                                    startRestTimer(amrapTimeCapMin * 60, {
+                                      isWorkCountdown: true,
+                                      sessionLabel: `${amrapTimeCapMin}m AMRAP · ${draft.workoutTitleSnapshot}`,
+                                      activeExerciseNames: draft.exercises
+                                        .map((e) => e.exerciseName)
+                                        .filter(Boolean),
+                                    });
                                     triggerToast(`Started ${amrapTimeCapMin}:00 AMRAP countdown!`);
                                   }}
                                   className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors shrink-0"
@@ -1991,7 +2019,13 @@ export const LogView: React.FC = () => {
                                 <button
                                   type="button"
                                   onClick={() => {
-                                    startCircuitTimer(rotatingTotalMinutes, rotatingWorkSec, 0);
+                                    startCircuitTimer(rotatingTotalMinutes, rotatingWorkSec, 0, {
+                                      sessionLabel: `Rotating EMOM · ${draft.workoutTitleSnapshot}`,
+                                      activeExerciseNames: draft.exercises
+                                        .map((e) => e.exerciseName)
+                                        .filter(Boolean),
+                                      rotateExercisesPerRound: true,
+                                    });
                                     triggerToast(
                                       `Started ${rotatingTotalMinutes}m Rotating EMOM (${draft.exercises.length} moves)`
                                     );
@@ -2413,7 +2447,11 @@ export const LogView: React.FC = () => {
                                         type="button"
                                         title={`Start ${mobDurationLabel} countdown timer`}
                                         onClick={() => {
-                                          startRestTimer(mobDurationSec);
+                                          startRestTimer(mobDurationSec, {
+                                            isWorkCountdown: true,
+                                            sessionLabel: draft.workoutTitleSnapshot,
+                                            activeExerciseNames: [ex.exerciseName],
+                                          });
                                           triggerToast(
                                             `Started ${mobDurationLabel} timer · ${ex.exerciseName}`
                                           );
@@ -3203,7 +3241,11 @@ export const LogView: React.FC = () => {
                                           startCircuitTimer(
                                             ex.roundsCompleted || 10,
                                             ex.workSecPerRound || 45,
-                                            ex.restSecPerRound ?? 15
+                                            ex.restSecPerRound ?? 15,
+                                            {
+                                              sessionLabel: draft.workoutTitleSnapshot,
+                                              activeExerciseNames: [ex.exerciseName],
+                                            }
                                           )
                                         }
                                         className="ml-auto px-2.5 py-1 rounded-lg bg-orange-500 text-white text-[11px] font-bold flex items-center gap-1"

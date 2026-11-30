@@ -248,12 +248,34 @@ export interface DraftWorkoutCard extends WorkoutLog {
   updatePresetOnSave?: boolean;
 }
 
+export interface TimerLaunchOptions {
+  isWorkCountdown?: boolean;
+  sessionLabel?: string;
+  activeExerciseNames?: string[];
+  rotateExercisesPerRound?: boolean;
+  skipPrep?: boolean;
+}
+
+export interface StopwatchLap {
+  lapNumber: number;
+  splitMs: number;
+  totalMs: number;
+}
+
 export interface LiveTimerState {
   isOpen: boolean;
   isExpanded: boolean;
+  isFocusMode: boolean;
   isRunning: boolean;
   mode: 'rest' | 'circuit';
-  phase: 'work' | 'rest';
+  phase: 'prep' | 'work' | 'rest';
+  postPrepPhase?: 'work' | 'rest';
+  postPrepSec?: number;
+  hasStartedSession?: boolean;
+  isWorkCountdown?: boolean;
+  sessionLabel?: string;
+  activeExerciseNames?: string[];
+  rotateExercisesPerRound?: boolean;
   remainingSec: number;
   totalPhaseSec: number;
   currentRound: number;
@@ -295,6 +317,7 @@ interface WorkoutStoreState {
   timer: LiveTimerState;
   sessionStopwatchStartMs: number | null;
   sessionStopwatchAccumulatedMs: number;
+  sessionStopwatchLaps: StopwatchLap[];
 
   // Google Tasks Sync
   googleSyncStatus: GoogleSyncStatus;
@@ -347,6 +370,7 @@ interface WorkoutStoreState {
   setDefaultAutoStartRestTimer: (enabled: boolean) => void;
   setKeepScreenAwake: (enabled: boolean) => void;
   setTimerSoundEnabled: (enabled: boolean) => void;
+  setTimerPrepSeconds: (seconds: number) => void;
   setDefaultDistanceUnit: (unit: DistanceUnit) => void;
   setActiveProgram: (programUuid?: string) => void;
 
@@ -432,17 +456,28 @@ interface WorkoutStoreState {
       circuitRestSec?: number;
     }
   ) => void;
-  startRestTimer: (seconds: number) => void;
-  startCircuitTimer: (rounds: number, workSec: number, restSec: number) => void;
+  startRestTimer: (seconds: number, options?: TimerLaunchOptions) => void;
+  startCircuitTimer: (
+    rounds: number,
+    workSec: number,
+    restSec: number,
+    options?: TimerLaunchOptions
+  ) => void;
   finishCircuitWorkRound: () => void;
   setTimerRounds: (rounds: number) => void;
   toggleTimerRunning: () => void;
   resetTimer: () => void;
   setTimerExpanded: (expanded: boolean) => void;
+  setTimerFocusMode: (focused: boolean) => void;
   closeTimer: () => void;
-  tickTimer: () => { phaseChanged: boolean; finished: boolean; nextPhase?: 'work' | 'rest' };
+  tickTimer: () => {
+    phaseChanged: boolean;
+    finished: boolean;
+    nextPhase?: 'prep' | 'work' | 'rest';
+  };
   startSessionStopwatch: () => void;
   pauseSessionStopwatch: () => void;
+  recordSessionStopwatchLap: () => void;
   resetSessionStopwatch: () => void;
 
   // Google Tasks Sync Actions
@@ -1466,9 +1501,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
       timer: {
         isOpen: true,
         isExpanded: false,
+        isFocusMode: false,
         isRunning: false,
         mode: 'rest',
-        phase: 'work',
+        phase: 'rest',
+        postPrepPhase: 'rest',
+        postPrepSec: 60,
+        hasStartedSession: false,
+        isWorkCountdown: false,
         remainingSec: 60,
         totalPhaseSec: 60,
         currentRound: 1,
@@ -1478,6 +1518,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
       },
       sessionStopwatchStartMs: null,
       sessionStopwatchAccumulatedMs: 0,
+      sessionStopwatchLaps: [],
       googleSyncStatus: getGoogleTasksRuntimeState().googleSyncStatus,
       googleTokenExpiresAt: getGoogleTasksRuntimeState().googleTokenExpiresAt,
       pendingGoogleTasksCount: getGoogleTasksRuntimeState().pendingOpsCount,
@@ -1854,6 +1895,22 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         }
       },
 
+      setTimerPrepSeconds: (seconds) => {
+        const clean = Number.isFinite(seconds) ? Math.max(0, Math.min(30, Math.round(seconds))) : 5;
+        const nextMeta = {
+          ...get().meta,
+          timerPrepSeconds: clean,
+          updatedAt: new Date().toISOString(),
+        };
+        set({ meta: nextMeta });
+        if (get().authUser) {
+          upsertFirestoreDoc('wt_meta', get().authUser!.uid, nextMeta, get().authUser!.uid).catch((err) => {
+            console.error('[Sync] Failed to save timer prep pref to Firestore:', err);
+            set({ syncStatus: 'error', lastSyncError: err?.message || 'Failed to sync preferences' });
+          });
+        }
+      },
+
       setDefaultDistanceUnit: (unit) => {
         const nextMeta = {
           ...get().meta,
@@ -1899,6 +1956,9 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           : undefined;
         let nextTimer = state.timer;
         if (!state.timer.isRunning && primaryPreset) {
+          const presetExNames = (primaryPreset.exercises || [])
+            .map((e) => e.exerciseName)
+            .filter(Boolean);
           if (primaryPreset.formatMode === 'amrap') {
             const capMin =
               primaryPreset.defaultTimer?.timeCapMinutes || primaryPreset.durationMinutes || 10;
@@ -1906,8 +1966,16 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             nextTimer = {
               ...state.timer,
               isOpen: true,
+              isFocusMode: false,
               mode: 'rest',
               phase: 'work',
+              postPrepPhase: 'work',
+              postPrepSec: capSec,
+              hasStartedSession: false,
+              isWorkCountdown: true,
+              sessionLabel: `${capMin}m AMRAP · ${primaryPreset.title}`,
+              activeExerciseNames: presetExNames,
+              rotateExercisesPerRound: false,
               remainingSec: capSec,
               totalPhaseSec: capSec,
               isRunning: false,
@@ -1916,11 +1984,22 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             const w = primaryPreset.defaultTimer.workSec ?? 60;
             const r = primaryPreset.defaultTimer.restSec ?? 0;
             const rnd = primaryPreset.defaultTimer.rounds ?? 10;
+            const isRotating =
+              primaryPreset.formatMode === 'emom_complex' &&
+              primaryPreset.defaultTimer.emomMode === 'rotating';
             nextTimer = {
               ...state.timer,
               isOpen: true,
+              isFocusMode: false,
               mode: 'circuit',
               phase: 'work',
+              postPrepPhase: 'work',
+              postPrepSec: w,
+              hasStartedSession: false,
+              isWorkCountdown: false,
+              sessionLabel: primaryPreset.title,
+              activeExerciseNames: presetExNames,
+              rotateExercisesPerRound: isRotating,
               workSec: w,
               restSec: r,
               totalRounds: rnd,
@@ -1935,7 +2014,16 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               nextTimer = {
                 ...state.timer,
                 isOpen: true,
+                isFocusMode: false,
                 mode: 'rest',
+                phase: 'rest',
+                postPrepPhase: 'rest',
+                postPrepSec: r,
+                hasStartedSession: false,
+                isWorkCountdown: false,
+                sessionLabel: primaryPreset.title,
+                activeExerciseNames: presetExNames,
+                rotateExercisesPerRound: false,
                 remainingSec: r,
                 totalPhaseSec: r,
               };
@@ -3615,9 +3703,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             timer: {
               ...t,
               isOpen: true,
+              isFocusMode: false,
               isRunning: false,
               mode: 'rest',
               phase: 'rest',
+              postPrepPhase: 'rest',
+              postPrepSec: cleanRest,
+              hasStartedSession: false,
+              isWorkCountdown: false,
               remainingSec: cleanRest,
               totalPhaseSec: cleanRest,
             },
@@ -3633,9 +3726,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             timer: {
               ...t,
               isOpen: true,
+              isFocusMode: false,
               isRunning: false,
               mode: 'circuit',
               phase: 'work',
+              postPrepPhase: 'work',
+              postPrepSec: cleanWork,
+              hasStartedSession: false,
+              isWorkCountdown: false,
               currentRound: 1,
               totalRounds: cleanRounds,
               workSec: cleanWork,
@@ -3647,39 +3745,61 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         }
       },
 
-      startRestTimer: (seconds) => {
+      startRestTimer: (seconds, options) => {
         const parsed = Number(seconds);
         const sec = Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
         if (sec <= 0) return;
+        const prepSec = options?.skipPrep ? 0 : get().meta.timerPrepSeconds ?? 5;
+        const targetPhase: 'work' | 'rest' = options?.isWorkCountdown ? 'work' : 'rest';
+        const usePrep = prepSec > 0;
         set({
           timer: {
             ...get().timer,
             isOpen: true,
+            isExpanded: false,
+            isFocusMode: true,
             isRunning: true,
             mode: 'rest',
-            phase: 'rest',
-            remainingSec: sec,
-            totalPhaseSec: sec,
+            phase: usePrep ? 'prep' : targetPhase,
+            postPrepPhase: targetPhase,
+            postPrepSec: sec,
+            hasStartedSession: true,
+            isWorkCountdown: Boolean(options?.isWorkCountdown),
+            sessionLabel: options?.sessionLabel,
+            activeExerciseNames: options?.activeExerciseNames,
+            rotateExercisesPerRound: false,
+            remainingSec: usePrep ? prepSec : sec,
+            totalPhaseSec: usePrep ? prepSec : sec,
           },
         });
       },
 
-      startCircuitTimer: (rounds, workSec, restSec) => {
+      startCircuitTimer: (rounds, workSec, restSec, options) => {
         const pRounds = Number(rounds);
         const cleanRounds = Number.isNaN(pRounds) ? 0 : Math.max(0, pRounds);
         const pWork = Number(workSec);
         const cleanWork = Number.isNaN(pWork) ? 0 : Math.max(0, pWork);
         const pRest = Number(restSec);
         const cleanRest = Number.isNaN(pRest) ? 0 : Math.max(0, pRest);
+        const prepSec = options?.skipPrep ? 0 : get().meta.timerPrepSeconds ?? 5;
+        const usePrep = cleanWork > 0 && prepSec > 0;
         set({
           timer: {
             isOpen: true,
-            isExpanded: true,
+            isExpanded: false,
+            isFocusMode: true,
             isRunning: cleanWork > 0,
             mode: 'circuit',
-            phase: 'work',
-            remainingSec: cleanWork,
-            totalPhaseSec: cleanWork,
+            phase: usePrep ? 'prep' : 'work',
+            postPrepPhase: 'work',
+            postPrepSec: cleanWork,
+            hasStartedSession: true,
+            isWorkCountdown: false,
+            sessionLabel: options?.sessionLabel,
+            activeExerciseNames: options?.activeExerciseNames,
+            rotateExercisesPerRound: Boolean(options?.rotateExercisesPerRound),
+            remainingSec: usePrep ? prepSec : cleanWork,
+            totalPhaseSec: usePrep ? prepSec : cleanWork,
             currentRound: 1,
             totalRounds: cleanRounds,
             workSec: cleanWork,
@@ -3697,6 +3817,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               ...t,
               phase: 'rest',
               isRunning: true,
+              hasStartedSession: true,
               remainingSec: t.restSec,
               totalPhaseSec: t.restSec,
             },
@@ -3709,6 +3830,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               ...t,
               phase: 'work',
               isRunning: t.workSec > 0,
+              hasStartedSession: true,
               currentRound: t.currentRound + 1,
               remainingSec: t.workSec,
               totalPhaseSec: t.workSec,
@@ -3720,6 +3842,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           timer: {
             ...t,
             isRunning: false,
+            hasStartedSession: false,
             remainingSec: 0,
           },
         });
@@ -3740,17 +3863,97 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
 
       toggleTimerRunning: () => {
         const t = get().timer;
-        set({ timer: { ...t, isRunning: !t.isRunning } });
+        if (t.isRunning) {
+          // Pausing mid-session: preserve current phase, remainingSec & isFocusMode
+          set({ timer: { ...t, isRunning: false } });
+          return;
+        }
+
+        // Starting fresh from 0 elapsed time (not resuming from Pause) -> run GET READY prep if configured
+        const isFreshStart =
+          !t.hasStartedSession && (t.remainingSec === t.totalPhaseSec || t.remainingSec === 0);
+        if (isFreshStart) {
+          const prepSec = get().meta.timerPrepSeconds ?? 5;
+          const targetPhase: 'work' | 'rest' =
+            t.mode === 'circuit' ? 'work' : t.isWorkCountdown ? 'work' : 'rest';
+          const baseSec =
+            t.mode === 'circuit'
+              ? t.workSec
+              : t.postPrepSec && t.postPrepSec > 0
+              ? t.postPrepSec
+              : t.totalPhaseSec > 0
+              ? t.totalPhaseSec
+              : 60;
+          if (baseSec > 0 && prepSec > 0) {
+            set({
+              timer: {
+                ...t,
+                isOpen: true,
+                isExpanded: false,
+                isFocusMode: true,
+                isRunning: true,
+                phase: 'prep',
+                postPrepPhase: targetPhase,
+                postPrepSec: baseSec,
+                hasStartedSession: true,
+                currentRound: t.mode === 'circuit' ? 1 : t.currentRound,
+                remainingSec: prepSec,
+                totalPhaseSec: prepSec,
+              },
+            });
+            return;
+          }
+          set({
+            timer: {
+              ...t,
+              isOpen: true,
+              isExpanded: false,
+              isFocusMode: true,
+              isRunning: baseSec > 0,
+              phase: targetPhase,
+              postPrepPhase: targetPhase,
+              postPrepSec: baseSec,
+              hasStartedSession: true,
+              currentRound: t.mode === 'circuit' ? 1 : t.currentRound,
+              remainingSec: baseSec,
+              totalPhaseSec: baseSec,
+            },
+          });
+          return;
+        }
+
+        // Resuming from Pause: skip prep and continue immediately
+        set({
+          timer: {
+            ...t,
+            isRunning: true,
+            isFocusMode: true,
+            isExpanded: false,
+          },
+        });
       },
 
       resetTimer: () => {
         const t = get().timer;
         if (t.mode === 'rest') {
+          const baseSec =
+            t.postPrepSec && t.postPrepSec > 0
+              ? t.postPrepSec
+              : t.totalPhaseSec > 0
+              ? t.totalPhaseSec
+              : 60;
+          const basePhase: 'work' | 'rest' = t.isWorkCountdown ? 'work' : 'rest';
           set({
             timer: {
               ...t,
               isRunning: false,
-              remainingSec: t.totalPhaseSec,
+              isFocusMode: false,
+              hasStartedSession: false,
+              phase: basePhase,
+              postPrepPhase: basePhase,
+              postPrepSec: baseSec,
+              remainingSec: baseSec,
+              totalPhaseSec: baseSec,
             },
           });
         } else {
@@ -3758,7 +3961,11 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             timer: {
               ...t,
               isRunning: false,
+              isFocusMode: false,
+              hasStartedSession: false,
               phase: 'work',
+              postPrepPhase: 'work',
+              postPrepSec: t.workSec,
               currentRound: 1,
               remainingSec: t.workSec,
               totalPhaseSec: t.workSec,
@@ -3771,8 +3978,25 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         set({ timer: { ...get().timer, isExpanded: expanded } });
       },
 
+      setTimerFocusMode: (focused) => {
+        set({
+          timer: {
+            ...get().timer,
+            isFocusMode: focused,
+            ...(focused ? { isExpanded: false } : {}),
+          },
+        });
+      },
+
       closeTimer: () => {
-        set({ timer: { ...get().timer, isOpen: false, isRunning: false } });
+        set({
+          timer: {
+            ...get().timer,
+            isOpen: false,
+            isRunning: false,
+            isFocusMode: false,
+          },
+        });
       },
 
       tickTimer: () => {
@@ -3784,9 +4008,38 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           return { phaseChanged: false, finished: false };
         }
 
+        // Prep countdown reached 0 -> transition into Round 1 / Countdown target phase
+        if (t.phase === 'prep') {
+          const nextPhase: 'work' | 'rest' =
+            t.postPrepPhase || (t.mode === 'circuit' ? 'work' : t.isWorkCountdown ? 'work' : 'rest');
+          const nextSec =
+            t.postPrepSec && t.postPrepSec > 0
+              ? t.postPrepSec
+              : t.mode === 'circuit'
+              ? t.workSec
+              : t.totalPhaseSec;
+          set({
+            timer: {
+              ...t,
+              phase: nextPhase,
+              remainingSec: nextSec,
+              totalPhaseSec: nextSec,
+              isRunning: nextSec > 0,
+            },
+          });
+          return { phaseChanged: true, finished: false, nextPhase };
+        }
+
         // Remaining reached 0
         if (t.mode === 'rest') {
-          set({ timer: { ...t, remainingSec: 0, isRunning: false } });
+          set({
+            timer: {
+              ...t,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+            },
+          });
           return { phaseChanged: true, finished: true };
         }
 
@@ -3817,7 +4070,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             return { phaseChanged: true, finished: false, nextPhase: 'work' };
           }
           // Completed all rounds
-          set({ timer: { ...t, remainingSec: 0, isRunning: false } });
+          set({
+            timer: {
+              ...t,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+            },
+          });
           return { phaseChanged: true, finished: true };
         } else {
           // Finished rest phase -> advance round
@@ -3834,7 +4094,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             });
             return { phaseChanged: true, finished: false, nextPhase: 'work' };
           }
-          set({ timer: { ...t, remainingSec: 0, isRunning: false } });
+          set({
+            timer: {
+              ...t,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+            },
+          });
           return { phaseChanged: true, finished: true };
         }
       },
@@ -3854,8 +4121,31 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         });
       },
 
+      recordSessionStopwatchLap: () => {
+        const { sessionStopwatchStartMs, sessionStopwatchAccumulatedMs, sessionStopwatchLaps } =
+          get();
+        const totalMs =
+          sessionStopwatchAccumulatedMs +
+          (sessionStopwatchStartMs !== null
+            ? Math.max(0, Date.now() - sessionStopwatchStartMs)
+            : 0);
+        if (totalMs <= 0) return;
+        const prevTotalMs =
+          sessionStopwatchLaps.length > 0 ? sessionStopwatchLaps[0].totalMs : 0;
+        const nextLap: StopwatchLap = {
+          lapNumber: sessionStopwatchLaps.length + 1,
+          splitMs: Math.max(0, totalMs - prevTotalMs),
+          totalMs,
+        };
+        set({ sessionStopwatchLaps: [nextLap, ...sessionStopwatchLaps] });
+      },
+
       resetSessionStopwatch: () => {
-        set({ sessionStopwatchStartMs: null, sessionStopwatchAccumulatedMs: 0 });
+        set({
+          sessionStopwatchStartMs: null,
+          sessionStopwatchAccumulatedMs: 0,
+          sessionStopwatchLaps: [],
+        });
       },
 
       syncGoogleTasksRuntimeState: (runtime) => {

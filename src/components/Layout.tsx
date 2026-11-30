@@ -301,6 +301,9 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     ? 'hidden'
     : 'flex md:hidden';
 
+  const showTimerBar = activeTab === 'log' || timer.isRunning;
+  const isTimerSplitScreen = showTimerBar && Boolean(timer.isFocusMode);
+
   return (
     <div
       className={`min-h-screen w-full max-w-full overflow-x-clip transition-all ${
@@ -334,7 +337,11 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         ref={mobileFrameRef}
         className={
           isForcedMobile
-            ? 'force-mobile-view w-full max-w-[430px] min-h-[844px] max-h-[88vh] bg-slate-50 dark:bg-slate-950 rounded-[36px] border-[6px] border-slate-800 shadow-2xl overflow-y-auto overflow-x-clip relative flex flex-col'
+            ? `force-mobile-view w-full max-w-[430px] ${
+                isTimerSplitScreen ? 'h-[844px] max-h-[88vh] overflow-hidden' : 'min-h-[844px] max-h-[88vh] overflow-y-auto overflow-x-clip'
+              } bg-slate-50 dark:bg-slate-950 rounded-[36px] border-[6px] border-slate-800 shadow-2xl relative flex flex-col`
+            : isTimerSplitScreen
+            ? 'w-full h-[100dvh] overflow-hidden flex flex-col md:flex-row'
             : 'w-full min-h-screen flex flex-col md:flex-row'
         }
       >
@@ -385,7 +392,11 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
         </aside>
 
         {/* Main Content Column */}
-        <div className={`flex-1 ${mainOffsetClass} flex flex-col min-w-0`}>
+        <div
+          className={`flex-1 ${mainOffsetClass} flex flex-col min-w-0 ${
+            isTimerSplitScreen ? 'h-full min-h-0 overflow-hidden' : ''
+          }`}
+        >
           {/* Sticky Compact Top App Header Bar */}
           <header
             style={{
@@ -395,7 +406,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               backdropFilter: 'blur(10px)',
               WebkitBackdropFilter: 'blur(10px)',
             }}
-            className={`bg-white/90 dark:bg-slate-900/90 border-b border-slate-200/70 dark:border-slate-800 px-3.5 flex items-center justify-between gap-2 transition-all duration-200 ${
+            className={`shrink-0 bg-white/90 dark:bg-slate-900/90 border-b border-slate-200/70 dark:border-slate-800 px-3.5 flex items-center justify-between gap-2 transition-all duration-200 ${
               isHeaderCompact ? 'py-1.5 shadow-sm' : 'py-2.5'
             }`}
           >
@@ -711,14 +722,14 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             </div>
           </header>
 
-          {/* Main View Content */}
+          {/* Main View Content (independently scrollable upper half during 50/50 Split-Screen Focus Mode) */}
           <main
             ref={mainRef}
             onTouchStart={handleMainTouchStart}
             onTouchEnd={handleMainTouchEnd}
             className={`flex-1 w-full min-w-0 overflow-x-clip mx-auto px-3 sm:px-5 pt-3.5 ${
-              isForcedMobile ? 'max-w-full' : 'max-w-5xl'
-            }`}
+              isTimerSplitScreen ? 'min-h-0 overflow-y-auto overscroll-contain pb-4' : ''
+            } ${isForcedMobile ? 'max-w-full' : 'max-w-5xl'}`}
           >
             {pendingTaskCompletions.length > 0 && (
               <div className="mb-3 space-y-2">
@@ -797,26 +808,32 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
               {children}
             </div>
 
-            <footer
-              aria-label="App version"
-              className={`text-center text-[11px] font-mono select-none ${
-                activeTab === 'log' && timer.isOpen
-                  ? '-mt-36 pb-40 md:-mt-24 md:pb-28'
-                  : '-mt-16 pb-20 md:-mt-14 md:pb-6'
-              }`}
-              style={{ color: 'var(--text-muted)' }}
-            >
-              {__APP_VERSION__}
-            </footer>
+            {!isTimerSplitScreen && (
+              <footer
+                aria-label="App version"
+                className={`text-center text-[11px] font-mono select-none ${
+                  activeTab === 'log' && timer.isOpen
+                    ? '-mt-36 pb-40 md:-mt-24 md:pb-28'
+                    : '-mt-16 pb-20 md:-mt-14 md:pb-6'
+                }`}
+                style={{ color: 'var(--text-muted)' }}
+              >
+                {__APP_VERSION__}
+              </footer>
+            )}
           </main>
 
-          {/* Sticky Live Timer Bar */}
-          {(activeTab === 'log' || timer.isRunning) && <LiveTimerBar />}
+          {/* Sticky / Split-Screen Docked Live Timer Bar */}
+          {showTimerBar && <LiveTimerBar />}
 
           {/* Bottom Navigation Bar (Mobile or Forced Mobile) */}
           <nav
             className={`${bottomNavClass} ${
-              isForcedMobile ? 'sticky bottom-0' : 'fixed bottom-0 inset-x-0'
+              isTimerSplitScreen
+                ? 'shrink-0'
+                : isForcedMobile
+                ? 'sticky bottom-0'
+                : 'fixed bottom-0 inset-x-0'
             } z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 px-1 py-1.5 items-center justify-around`}
           >
             {NAV_ITEMS.map((item) => {

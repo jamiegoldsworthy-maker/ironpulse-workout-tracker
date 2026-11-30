@@ -284,6 +284,8 @@ export interface UserMeta {
   defaultAutoStartRestTimer: boolean;
   keepScreenAwake?: boolean;
   timerSoundEnabled?: boolean;
+  /** Lead-in "GET READY" prep countdown in seconds before fresh timer starts (0, 3, 5, 10; default 5) */
+  timerPrepSeconds?: number;
   defaultDistanceUnit: DistanceUnit;
   categories?: string[];
   updatedAt: string;

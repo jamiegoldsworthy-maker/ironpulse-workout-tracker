@@ -102,6 +102,7 @@ export const SettingsView: React.FC = () => {
     setDefaultAutoStartRestTimer,
     setKeepScreenAwake,
     setTimerSoundEnabled,
+    setTimerPrepSeconds,
     upsertPreset,
     applyAiNotesPatch,
     importProgramCycle,
@@ -901,6 +902,47 @@ export const SettingsView: React.FC = () => {
                   className="rounded accent-orange-500 w-4 h-4 shrink-0"
                 />
               </label>
+            </div>
+
+            {/* Timer & Audio: Lead-In Prep Countdown */}
+            <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1">
+                <div>
+                  <div className="text-xs font-bold">Lead-In Prep Countdown (&ldquo;GET READY&rdquo;)</div>
+                  <div className="text-[11px] text-slate-500">
+                    Countdown before Round 1 starts on fresh Circuit, EMOM, AMRAP &amp; Countdown timers
+                  </div>
+                </div>
+                <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                  {(meta.timerPrepSeconds ?? 5) === 0
+                    ? 'Off'
+                    : `${meta.timerPrepSeconds ?? 5}s prep`}
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2">
+                {[
+                  { label: 'Off (0s)', value: 0 },
+                  { label: '3s', value: 3 },
+                  { label: '5s', value: 5 },
+                  { label: '10s', value: 10 },
+                ].map((opt) => {
+                  const active = (meta.timerPrepSeconds ?? 5) === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setTimerPrepSeconds(opt.value)}
+                      className={`py-2 px-2.5 rounded-2xl text-xs font-bold border transition-all ${
+                        active
+                          ? 'bg-amber-500 text-white border-amber-500 shadow-sm'
+                          : 'bg-slate-50 dark:bg-slate-800 border-slate-200 dark:border-slate-700 hover:border-amber-400'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
