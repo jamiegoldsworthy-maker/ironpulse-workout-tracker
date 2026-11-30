@@ -495,7 +495,7 @@ export const PlanView: React.FC = () => {
       )}
 
       {/* Sub-Tab Switcher Header */}
-      <div className="bg-white dark:bg-slate-900 rounded-3xl p-2.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-1.5">
+      <div className="bg-white dark:bg-slate-900 rounded-3xl p-2.5 sm:p-4 border border-slate-200/80 dark:border-slate-800 flex items-center justify-between gap-2 overflow-hidden">
         <div
           className="inline-flex items-center rounded-2xl bg-slate-100 dark:bg-slate-800 p-0.5 sm:p-1 min-w-0 shrink-0"
           style={{ gap: '2px' }}
@@ -549,7 +549,7 @@ export const PlanView: React.FC = () => {
 
         {/* Upcoming & Calendar: compact Flag button & icon-only status-colored Sync button */}
         {subTab !== 'programming' && (
-          <div className="flex items-center shrink-0" style={{ gap: '4px' }}>
+          <div className="flex items-center shrink-0" style={{ gap: '6px' }}>
             <button
               type="button"
               onClick={() =>
@@ -559,13 +559,11 @@ export const PlanView: React.FC = () => {
                   initialDate: subTab === 'calendar' ? selectedDate : todayIso,
                 })
               }
-              title="Add mitigating factor, trip, holiday, or rehab note"
-              style={{ fontSize: '11px', padding: '6px 8px', gap: '4px' }}
-              className="tactile-btn rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] hover:border-[var(--accent-orange)] font-bold inline-flex items-center transition-colors shrink-0 whitespace-nowrap"
+              title="Flag / Note"
+              aria-label="Flag / Note"
+              className="tactile-btn w-9 h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-[var(--accent-orange)] flex items-center justify-center shrink-0 transition-colors"
             >
-              <Flag className="w-3.5 h-3.5 text-orange-500 shrink-0" />
-              <span className="sm:hidden">Flag</span>
-              <span className="hidden sm:inline">Flag / Note</span>
+              <Flag className="w-4 h-4 text-orange-500" />
             </button>
 
             {(() => {
@@ -577,42 +575,11 @@ export const PlanView: React.FC = () => {
                 !hasQueued &&
                 (googleSyncStatus === 'synced' || lastTasksSync?.status === 'success');
 
-              if (needsReauth) {
-                return (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleRunTasksSync}
-                    aria-label="Reconnect Google Tasks and flush queued updates"
-                    title="Google Tasks session expired — tap to reconnect & flush queued updates"
-                    className="tactile-btn px-2.5 py-1.5 rounded-xl bg-rose-500/15 border border-rose-500/45 text-rose-600 dark:text-rose-400 hover:bg-rose-500 hover:text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors shrink-0 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3 h-3 shrink-0 ${isBusy ? 'animate-spin' : ''}`} />
-                    <span>Reconnect</span>
-                    {hasQueued && (
-                      <span className="px-1.5 py-0.2 rounded-full bg-rose-500/20 text-[10px] font-mono tabular-nums">
-                        {pendingGoogleTasksCount}
-                      </span>
-                    )}
-                  </button>
-                );
-              }
-
-              if (hasQueued) {
-                return (
-                  <button
-                    type="button"
-                    disabled={isBusy}
-                    onClick={handleRunTasksSync}
-                    aria-label={`${pendingGoogleTasksCount} Google Tasks updates queued — tap to sync`}
-                    title={`${pendingGoogleTasksCount} Google Tasks update(s) queued — tap to flush & sync`}
-                    className="tactile-btn px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/40 text-amber-700 dark:text-amber-300 hover:bg-amber-500 hover:text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition-colors shrink-0 disabled:opacity-60 whitespace-nowrap"
-                  >
-                    <RefreshCw className={`w-3 h-3 shrink-0 ${isBusy ? 'animate-spin' : ''}`} />
-                    <span className="tabular-nums">{pendingGoogleTasksCount} queued</span>
-                  </button>
-                );
-              }
+              const tone = needsReauth
+                ? 'bg-rose-500/15 border-rose-500/45 text-rose-600 dark:text-rose-400'
+                : hasQueued
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
+                : '';
 
               return (
                 <button
@@ -621,39 +588,57 @@ export const PlanView: React.FC = () => {
                   onClick={handleRunTasksSync}
                   aria-label="Sync Google Tasks"
                   title={
-                    isBusy
+                    needsReauth
+                      ? 'Sync Google Tasks — reconnect required'
+                      : hasQueued
+                      ? `Sync Google Tasks — ${pendingGoogleTasksCount} queued`
+                      : isBusy
                       ? 'Syncing Google Tasks...'
-                      : isSyncedClean
-                      ? 'Google Tasks synced (queue empty) — tap to sync again'
-                      : lastTasksSync?.status === 'failed'
-                      ? 'Google Tasks sync failed — tap to retry'
-                      : 'Sync scheduled workouts with Google Tasks'
+                      : 'Sync Google Tasks'
                   }
-                  style={{
-                    borderColor: isBusy
-                      ? 'var(--accent-orange)'
-                      : isSyncedClean
-                      ? 'var(--accent-sage)'
-                      : lastTasksSync?.status === 'failed'
-                      ? 'var(--accent-rust)'
-                      : 'var(--border-card)',
-                    color: isBusy
-                      ? 'var(--accent-orange)'
-                      : isSyncedClean
-                      ? 'var(--accent-sage)'
-                      : lastTasksSync?.status === 'failed'
-                      ? 'var(--accent-rust)'
-                      : 'var(--text-muted)',
-                  }}
-                  className="tactile-btn relative p-2 rounded-xl bg-[var(--bg-inset)] border transition-colors shrink-0 disabled:opacity-60"
+                  style={
+                    tone
+                      ? undefined
+                      : {
+                          borderColor: isBusy
+                            ? 'var(--accent-orange)'
+                            : isSyncedClean
+                            ? 'var(--accent-sage)'
+                            : lastTasksSync?.status === 'failed'
+                            ? 'var(--accent-rust)'
+                            : 'var(--border-card)',
+                          color: isBusy
+                            ? 'var(--accent-orange)'
+                            : isSyncedClean
+                            ? 'var(--accent-sage)'
+                            : lastTasksSync?.status === 'failed'
+                            ? 'var(--accent-rust)'
+                            : 'var(--text-muted)',
+                        }
+                  }
+                  className={`tactile-btn relative w-9 h-9 rounded-xl border transition-colors shrink-0 flex items-center justify-center disabled:opacity-60 ${
+                    tone || 'bg-[var(--bg-inset)]'
+                  }`}
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${isBusy ? 'animate-spin' : ''}`} />
-                  {isSyncedClean && (
+                  <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
+                  {needsReauth ? (
                     <span
                       aria-hidden="true"
-                      className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-card)]"
+                      className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-[var(--bg-card)]"
                     />
-                  )}
+                  ) : hasQueued ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-mono font-bold flex items-center justify-center ring-2 ring-[var(--bg-card)] tabular-nums"
+                    >
+                      {pendingGoogleTasksCount}
+                    </span>
+                  ) : isSyncedClean ? (
+                    <span
+                      aria-hidden="true"
+                      className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-[var(--bg-card)]"
+                    />
+                  ) : null}
                 </button>
               );
             })()}
