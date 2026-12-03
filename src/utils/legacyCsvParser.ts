@@ -10,6 +10,7 @@ import {
   WorkoutType,
 } from '../types/workout';
 import {
+  formatLocalIsoDate,
   parseMmSsToSeconds,
   parsePrintedWeight,
   recalculateLoggedExercise,
@@ -70,9 +71,9 @@ function normalizeIsoDate(raw: string): string {
   }
   const dt = new Date(clean);
   if (!Number.isNaN(dt.getTime())) {
-    return dt.toISOString().slice(0, 10);
+    return formatLocalIsoDate(dt);
   }
-  return new Date().toISOString().slice(0, 10);
+  return formatLocalIsoDate(new Date());
 }
 
 function normalizeWorkoutType(raw: string): WorkoutType {

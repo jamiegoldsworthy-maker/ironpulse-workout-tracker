@@ -33,6 +33,7 @@ import {
   Zap,
   Play,
   ExternalLink,
+  GripVertical,
 } from 'lucide-react';
 import {
   DraftWorkoutCard,
@@ -124,6 +125,8 @@ export const LogView: React.FC = () => {
     startRestTimer,
     startCircuitTimer,
     setTimerRounds,
+    syncTimerActiveExercises,
+    autoRestSessionOverride,
     upsertGlobalExercise,
     upsertPreset,
     openPresetEditor,
@@ -331,6 +334,11 @@ export const LogView: React.FC = () => {
   const [newCustomTrackingType, setNewCustomTrackingType] = useState<TrackingType>('strength');
 
   const [activeSetOverrideKey, setActiveSetOverrideKey] = useState<string | null>(null);
+  const [dragExState, setDragExState] = useState<{
+    logUuid: string;
+    fromIdx: number;
+    overIdx: number;
+  } | null>(null);
 
   const [toastState, setToastState] = useState<{ msg: string; isError?: boolean } | null>(null);
   const triggerToast = (msg: string, isError = false) => {
@@ -338,16 +346,77 @@ export const LogView: React.FC = () => {
     setTimeout(() => setToastState(null), isError ? 4500 : 2600);
   };
 
-  const moveExerciseInDraft = (logUuid: string, fromIdx: number, dir: -1 | 1) => {
-    const toIdx = fromIdx + dir;
+  const reorderExerciseInDraft = (logUuid: string, fromIdx: number, toIdx: number) => {
+    if (fromIdx === toIdx) return;
+    let reorderedNames: string[] | null = null;
     updateDraftWorkout(logUuid, (curr) => {
-      if (toIdx < 0 || toIdx >= curr.exercises.length) return curr;
+      if (
+        fromIdx < 0 ||
+        toIdx < 0 ||
+        fromIdx >= curr.exercises.length ||
+        toIdx >= curr.exercises.length
+      ) {
+        return curr;
+      }
       const next = [...curr.exercises];
       const [moved] = next.splice(fromIdx, 1);
       next.splice(toIdx, 0, moved);
+      reorderedNames = next.map((e) => e.exerciseName).filter(Boolean);
       return { ...curr, exercises: next };
     });
+    if (reorderedNames) {
+      syncTimerActiveExercises(reorderedNames);
+    }
     setModifiedStructureLogUuids((prev) => ({ ...prev, [logUuid]: true }));
+  };
+
+  const moveExerciseInDraft = (logUuid: string, fromIdx: number, dir: -1 | 1) => {
+    reorderExerciseInDraft(logUuid, fromIdx, fromIdx + dir);
+  };
+
+  const handleExerciseDragPointerDown = (
+    e: React.PointerEvent<HTMLButtonElement>,
+    logUuid: string,
+    exIdx: number
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch {
+      // ignore if pointer capture unavailable
+    }
+    setDragExState({ logUuid, fromIdx: exIdx, overIdx: exIdx });
+  };
+
+  const handleExerciseDragPointerMove = (e: React.PointerEvent<HTMLButtonElement>) => {
+    if (!dragExState) return;
+    const hit = document
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest<HTMLElement>('[data-exercise-drag-row]');
+    if (!hit) return;
+    const raw = hit.dataset.exerciseDragRow || '';
+    const sep = raw.lastIndexOf(':');
+    if (sep <= 0) return;
+    const hitLogUuid = raw.slice(0, sep);
+    const hitIdx = parseInt(raw.slice(sep + 1), 10);
+    if (hitLogUuid === dragExState.logUuid && !Number.isNaN(hitIdx) && hitIdx !== dragExState.overIdx) {
+      setDragExState((prev) => (prev ? { ...prev, overIdx: hitIdx } : null));
+    }
+  };
+
+  const handleExerciseDragPointerEnd = (e: React.PointerEvent<HTMLButtonElement>) => {
+    try {
+      if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
+    if (dragExState && dragExState.fromIdx !== dragExState.overIdx) {
+      reorderExerciseInDraft(dragExState.logUuid, dragExState.fromIdx, dragExState.overIdx);
+    }
+    setDragExState(null);
   };
 
   const removeExerciseFromDraft = (logUuid: string, exIdx: number) => {
@@ -695,7 +764,19 @@ export const LogView: React.FC = () => {
     const isIntermediateInGroup = Boolean(
       currentEx?.groupId && nextEx?.groupId && currentEx.groupId === nextEx.groupId
     );
-    if (reps > 0 && meta.defaultAutoStartRestTimer && !isIntermediateInGroup) {
+    const isContinuousWorkout =
+      draft.formatMode === 'circuit' ||
+      draft.formatMode === 'amrap' ||
+      (draft.formatMode === 'emom_complex' && draft.emomMode === 'rotating') ||
+      /\b(circuit|hiit|emom|amrap)\b/i.test(draft.workoutType || '');
+    const effectiveAutoRest =
+      autoRestSessionOverride !== null
+        ? autoRestSessionOverride
+        : isContinuousWorkout
+        ? false
+        : meta.defaultAutoStartRestTimer;
+
+    if (reps > 0 && effectiveAutoRest && !isIntermediateInGroup) {
       const preset = presets.find((p) => p.presetUuid === draft.presetUuid);
       const restSec =
         currentEx?.restSecOverride !== undefined
@@ -2548,20 +2629,48 @@ export const LogView: React.FC = () => {
                               logDensityMode === 'compact' &&
                               !expandedCompactExercises[exKey] &&
                               ex.trackingType !== 'cardio';
+                            const isBeingDragged =
+                              dragExState?.logUuid === draft.logUuid &&
+                              dragExState.fromIdx === exIdx;
+                            const isDropTarget =
+                              dragExState?.logUuid === draft.logUuid &&
+                              dragExState.overIdx === exIdx &&
+                              dragExState.fromIdx !== exIdx;
 
                             if (isCompactCard) {
                               return (
                                 <div
                                   key={`${ex.exerciseUuid}-${exIdx}`}
+                                  data-exercise-drag-row={`${draft.logUuid}:${exIdx}`}
                                   className={`p-2.5 sm:p-3 rounded-2xl border space-y-2 min-w-0 transition-all ${
-                                    isActiveRotatingCard
+                                    isBeingDragged
+                                      ? 'opacity-50 scale-[0.98] border-orange-400'
+                                      : isDropTarget
+                                      ? 'bg-orange-500/[0.06] border-orange-500 ring-2 ring-orange-500 shadow-sm'
+                                      : isActiveRotatingCard
                                       ? 'bg-orange-500/10 border-orange-500 ring-2 ring-orange-500/60 shadow-sm'
                                       : 'bg-[var(--bg-inset)] border-[var(--border-card)]'
                                   }`}
                                 >
-                                  {/* Row 1: Full-Width Wrapping Title + Menu */}
-                                  <div className="flex items-start justify-between gap-2 min-w-0">
+                                  {/* Row 1: Drag Handle + Full-Width Wrapping Title + Menu */}
+                                  <div className="flex items-start justify-between gap-1.5 min-w-0">
                                     <div className="flex items-start gap-1.5 min-w-0 flex-1">
+                                      {draft.exercises.length > 1 && (
+                                        <button
+                                          type="button"
+                                          aria-label={`Drag to reorder ${ex.exerciseName}`}
+                                          title="Drag to reorder exercise"
+                                          onPointerDown={(e) =>
+                                            handleExerciseDragPointerDown(e, draft.logUuid, exIdx)
+                                          }
+                                          onPointerMove={handleExerciseDragPointerMove}
+                                          onPointerUp={handleExerciseDragPointerEnd}
+                                          onPointerCancel={handleExerciseDragPointerEnd}
+                                          className="min-w-9 min-h-9 -ml-1.5 -my-1.5 rounded-xl flex items-center justify-center text-slate-400 hover:text-orange-500 touch-none cursor-grab active:cursor-grabbing shrink-0"
+                                        >
+                                          <GripVertical className="w-4 h-4" />
+                                        </button>
+                                      )}
                                       <span
                                         className={`mt-0.5 min-w-[1.25rem] h-5 px-1.5 rounded-full text-[10px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
                                           isActiveRotatingCard || stepBadge || rotatingMinuteBadge
@@ -2990,8 +3099,13 @@ export const LogView: React.FC = () => {
                           return (
                             <div
                               key={`${ex.exerciseUuid}-${exIdx}`}
+                              data-exercise-drag-row={`${draft.logUuid}:${exIdx}`}
                               className={`p-3.5 sm:p-4 rounded-2xl border space-y-3 transition-all ${
-                                isActiveRotatingCard
+                                isBeingDragged
+                                  ? 'opacity-50 scale-[0.98] border-orange-400'
+                                  : isDropTarget
+                                  ? 'bg-orange-500/[0.06] border-orange-500 ring-2 ring-orange-500 shadow-sm'
+                                  : isActiveRotatingCard
                                   ? 'bg-orange-500/10 border-orange-500 ring-2 ring-orange-500/60 shadow-sm'
                                   : 'bg-slate-50/70 dark:bg-slate-800/30 border-slate-200/70 dark:border-slate-800/80'
                               }`}
@@ -2999,7 +3113,23 @@ export const LogView: React.FC = () => {
                               {/* Exercise Row Header */}
                               <div className="space-y-1.5">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
-                                  <div className="flex items-center gap-2">
+                                  <div className="flex items-center gap-1.5">
+                                    {draft.exercises.length > 1 && (
+                                      <button
+                                        type="button"
+                                        aria-label={`Drag to reorder ${ex.exerciseName}`}
+                                        title="Drag to reorder exercise"
+                                        onPointerDown={(e) =>
+                                          handleExerciseDragPointerDown(e, draft.logUuid, exIdx)
+                                        }
+                                        onPointerMove={handleExerciseDragPointerMove}
+                                        onPointerUp={handleExerciseDragPointerEnd}
+                                        onPointerCancel={handleExerciseDragPointerEnd}
+                                        className="min-w-9 min-h-9 -ml-1.5 -my-1.5 rounded-xl flex items-center justify-center text-slate-400 hover:text-orange-500 touch-none cursor-grab active:cursor-grabbing shrink-0"
+                                      >
+                                        <GripVertical className="w-4 h-4" />
+                                      </button>
+                                    )}
                                     <span
                                       className={`min-w-[1.25rem] h-5 px-1.5 rounded-full text-[11px] font-bold flex items-center justify-center shrink-0 tabular-nums ${
                                         isActiveRotatingCard || stepBadge || rotatingMinuteBadge

@@ -252,3 +252,20 @@ export function formatContextDateRange(startDate: string, endDate: string): stri
   });
   return `${startStr} – ${endStr}`;
 }
+
+/**
+ * Single canonical selector checking whether a completed WorkoutLog already exists
+ * for a given scheduled item (shared by useWorkoutStore and googleTasks sync).
+ */
+export function hasCompletedLogForScheduleItem(
+  logs: WorkoutLog[],
+  date: string,
+  item: Pick<ScheduledItem, 'scheduleItemUuid' | 'presetUuid'>
+): boolean {
+  return logs.some(
+    (l) =>
+      normalizeLogStatus(l.status) === 'completed' &&
+      (l.scheduleItemUuid === item.scheduleItemUuid ||
+        (l.date === date && l.presetUuid === item.presetUuid))
+  );
+}

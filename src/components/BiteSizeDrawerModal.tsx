@@ -24,6 +24,7 @@ import {
   formatSecondsAsMmSs,
   resolveMobilityDurationSeconds,
 } from '../utils/calculations';
+import { playTimerCue, primeAudio } from '../utils/audioCues';
 
 interface BiteSizeDrawerModalProps {
   open: boolean;
@@ -33,31 +34,6 @@ interface BiteSizeDrawerModalProps {
 
 type BiteTypeFilter = 'All' | 'Mobility' | 'Physio' | 'Strength';
 type BiteDurationFilter = 'all' | 3 | 5 | 10;
-
-function playBiteCompletionChime() {
-  try {
-    const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-    if (!AudioCtx) return;
-    const ctx = new AudioCtx();
-    const notes = [587.33, 880];
-    notes.forEach((freq, idx) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      osc.frequency.value = freq;
-      const start = ctx.currentTime + idx * 0.14;
-      gain.gain.setValueAtTime(0.001, start);
-      gain.gain.exponentialRampToValueAtTime(0.16, start + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.25);
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start(start);
-      osc.stop(start + 0.26);
-    });
-  } catch {
-    // Ignore audio context restrictions
-  }
-}
 
 function matchesBiteTypeFilter(preset: WorkoutPreset, filter: BiteTypeFilter): boolean {
   if (filter === 'All') return true;
@@ -115,20 +91,28 @@ export const BiteSizeDrawerModal: React.FC<BiteSizeDrawerModalProps> = ({
     }
   }, [open]);
 
-  // Countdown tick for Guided Timer
+  // Wall-clock countdown tick for Guided Timer (resilient to phone lock/background throttling)
   useEffect(() => {
     if (!open || !guidedPreset || !isRunning) return;
-    const id = window.setInterval(() => {
-      setRemainingSec((prev) => {
-        if (prev <= 1) {
-          window.clearInterval(id);
-          setIsRunning(false);
-          return 0;
-        }
-        return prev - 1;
-      });
-    }, 1000);
-    return () => window.clearInterval(id);
+    primeAudio();
+    const endsAt = Date.now() + remainingSec * 1000;
+    const syncRemaining = () => {
+      const nextRem = Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+      setRemainingSec(nextRem);
+      if (nextRem <= 0) {
+        setIsRunning(false);
+      }
+    };
+    const id = window.setInterval(syncRemaining, 250);
+    const onVis = () => {
+      if (document.visibilityState === 'visible') syncRemaining();
+    };
+    document.addEventListener('visibilitychange', onVis);
+    return () => {
+      window.clearInterval(id);
+      document.removeEventListener('visibilitychange', onVis);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, guidedPreset, isRunning]);
 
   // Auto-complete (or alert for Extra Reps on AMRAP) when guided timer finishes
@@ -137,7 +121,7 @@ export const BiteSizeDrawerModal: React.FC<BiteSizeDrawerModalProps> = ({
     autoCompletedRef.current = true;
     setTimerExpired(true);
     if (meta.timerSoundEnabled !== false) {
-      playBiteCompletionChime();
+      playTimerCue('finish');
     }
     // For AMRAP, let the user finish entering any partial-round Extra Reps before tapping Log AMRAP
     if (guidedPreset.formatMode === 'amrap') {

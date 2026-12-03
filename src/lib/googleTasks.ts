@@ -236,57 +236,71 @@ function buildQueueScheduleId(input: {
   return `dt::${input.date}::${normalizeTaskWorkoutTitle(input.workoutName) || 'workout'}`;
 }
 
+let hasMigratedLegacyPendingOps = false;
+
+/**
+ * Runs one-time startup migration from legacy `ironpulse_google_tasks_pending_ops`
+ * into the coalesced `wt_gtasks_pending_ops` key.
+ */
+function migrateLegacyPendingOpsOnce(): void {
+  if (hasMigratedLegacyPendingOps || typeof window === 'undefined') return;
+  hasMigratedLegacyPendingOps = true;
+  try {
+    const legacyRaw = window.localStorage.getItem(LEGACY_PENDING_TASK_OPS_KEY);
+    if (!legacyRaw) return;
+    const raw = window.localStorage.getItem(PENDING_TASK_OPS_STORAGE_KEY);
+    const legacyArr = JSON.parse(legacyRaw);
+    const currentArr = raw ? JSON.parse(raw) : [];
+    const merged: PersistedTaskOp[] = Array.isArray(currentArr) ? [...currentArr] : [];
+    if (Array.isArray(legacyArr)) {
+      for (const item of legacyArr) {
+        if (!item || typeof item !== 'object') continue;
+        const op: CoalescedTaskOpType =
+          item.op === 'upsert' || item.op === 'complete' || item.op === 'delete'
+            ? item.op
+            : mapActionToCoalescedOp(item.action || 'pending');
+        const date = item.payload?.date || item.date || getTodayIsoDate();
+        const workoutName = item.payload?.workoutName || item.workoutName;
+        const scheduleId = buildQueueScheduleId({
+          scheduleId: item.scheduleId,
+          date,
+          workoutName,
+        });
+        const normalized: PersistedTaskOp = {
+          scheduleId,
+          op,
+          payload: {
+            date,
+            workoutName,
+            item: item.payload?.item || item.item,
+            preset: item.payload?.preset || item.preset,
+          },
+          updatedAt: item.updatedAt || item.queuedAt || new Date().toISOString(),
+        };
+        const existingIdx = merged.findIndex((m) => m.scheduleId === scheduleId);
+        if (existingIdx >= 0) merged[existingIdx] = normalized;
+        else merged.push(normalized);
+      }
+    }
+    window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
+    if (merged.length > 0) {
+      window.localStorage.setItem(PENDING_TASK_OPS_STORAGE_KEY, JSON.stringify(merged));
+    }
+  } catch {
+    try {
+      window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
+    } catch {
+      // ignore
+    }
+  }
+}
+
+migrateLegacyPendingOpsOnce();
+
 export function loadQueuedSingleTaskOps(): PersistedTaskOp[] {
   if (typeof window === 'undefined') return [];
   try {
-    let raw = window.localStorage.getItem(PENDING_TASK_OPS_STORAGE_KEY);
-    // Migrate legacy queue key if present
-    const legacyRaw = window.localStorage.getItem(LEGACY_PENDING_TASK_OPS_KEY);
-    if (legacyRaw) {
-      try {
-        const legacyArr = JSON.parse(legacyRaw);
-        const currentArr = raw ? JSON.parse(raw) : [];
-        const merged: PersistedTaskOp[] = Array.isArray(currentArr) ? [...currentArr] : [];
-        if (Array.isArray(legacyArr)) {
-          for (const item of legacyArr) {
-            if (!item || typeof item !== 'object') continue;
-            const op: CoalescedTaskOpType =
-              item.op === 'upsert' || item.op === 'complete' || item.op === 'delete'
-                ? item.op
-                : mapActionToCoalescedOp(item.action || 'pending');
-            const date = item.payload?.date || item.date || getTodayIsoDate();
-            const workoutName = item.payload?.workoutName || item.workoutName;
-            const scheduleId = buildQueueScheduleId({
-              scheduleId: item.scheduleId,
-              date,
-              workoutName,
-            });
-            const normalized: PersistedTaskOp = {
-              scheduleId,
-              op,
-              payload: {
-                date,
-                workoutName,
-                item: item.payload?.item || item.item,
-                preset: item.payload?.preset || item.preset,
-              },
-              updatedAt: item.updatedAt || item.queuedAt || new Date().toISOString(),
-            };
-            const existingIdx = merged.findIndex((m) => m.scheduleId === scheduleId);
-            if (existingIdx >= 0) merged[existingIdx] = normalized;
-            else merged.push(normalized);
-          }
-        }
-        window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
-        if (merged.length > 0) {
-          raw = JSON.stringify(merged);
-          window.localStorage.setItem(PENDING_TASK_OPS_STORAGE_KEY, raw);
-        }
-      } catch {
-        window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
-      }
-    }
-
+    const raw = window.localStorage.getItem(PENDING_TASK_OPS_STORAGE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];

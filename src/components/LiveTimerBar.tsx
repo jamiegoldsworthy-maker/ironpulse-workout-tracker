@@ -6,6 +6,8 @@ import {
   RotateCcw,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
   Zap,
   Volume2,
   VolumeX,
@@ -17,94 +19,7 @@ import {
 } from 'lucide-react';
 import { useWorkoutStore } from '../store/useWorkoutStore';
 import { formatSecondsAsMmSs } from '../utils/calculations';
-
-interface WindowWithWebkitAudio extends Window {
-  webkitAudioContext?: typeof AudioContext;
-}
-
-let sharedAudioCtx: AudioContext | null = null;
-
-function getSharedAudioContext(): AudioContext | null {
-  try {
-    const AudioCtx =
-      window.AudioContext || (window as WindowWithWebkitAudio).webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!sharedAudioCtx || sharedAudioCtx.state === 'closed') {
-      sharedAudioCtx = new AudioCtx();
-    }
-    if (sharedAudioCtx.state === 'suspended') {
-      void sharedAudioCtx.resume();
-    }
-    return sharedAudioCtx;
-  } catch {
-    return null;
-  }
-}
-
-/**
- * Differentiated Web Audio synthesizer:
- * - 'countdown': Crisp staccato 880 Hz pip (85 ms) at 3-2-1 remaining (Prep, Work, Rest)
- * - 'switch':    Distinct ascending two-note chime (587 Hz -> 880 Hz, 140 ms each) on phase/round switch
- * - 'finish':    Long, resonant 3-note major triad finish chord (523 + 659 + 784 Hz, 650 ms smooth decay)
- */
-function playTimerBeep(type: 'countdown' | 'switch' | 'finish') {
-  try {
-    const ctx = getSharedAudioContext();
-    if (!ctx) return;
-
-    const compressor = ctx.createDynamicsCompressor();
-    compressor.threshold.setValueAtTime(-12, ctx.currentTime);
-    compressor.knee.setValueAtTime(12, ctx.currentTime);
-    compressor.ratio.setValueAtTime(8, ctx.currentTime);
-    compressor.attack.setValueAtTime(0.002, ctx.currentTime);
-    compressor.release.setValueAtTime(0.15, ctx.currentTime);
-    compressor.connect(ctx.destination);
-
-    const playTone = (
-      freq: number,
-      startTime: number,
-      durationSec: number,
-      peakGain: number,
-      wave: OscillatorType = 'triangle',
-      attackSec = 0.006
-    ) => {
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = wave;
-      osc.frequency.setValueAtTime(freq, startTime);
-      gain.gain.setValueAtTime(0.0008, startTime);
-      gain.gain.exponentialRampToValueAtTime(peakGain, startTime + attackSec);
-      gain.gain.exponentialRampToValueAtTime(0.0008, startTime + durationSec);
-      osc.connect(gain);
-      gain.connect(compressor);
-      osc.start(startTime);
-      osc.stop(startTime + durationSec + 0.01);
-    };
-
-    const now = ctx.currentTime;
-    if (type === 'countdown') {
-      // Crisp staccato pip: 880 Hz, 85 ms
-      playTone(880, now, 0.085, 0.55, 'sine', 0.004);
-    } else if (type === 'switch') {
-      // Ascending two-note chime: 587 Hz -> 880 Hz, 140 ms each
-      playTone(587, now, 0.14, 0.65, 'triangle', 0.008);
-      playTone(880, now + 0.14, 0.14, 0.72, 'triangle', 0.008);
-    } else {
-      // Resonant 3-note finish chord: 523 Hz (C5) + 659 Hz (E5) + 784 Hz (G5), 650 ms sustain & smooth decay
-      playTone(523, now, 0.65, 0.45, 'triangle', 0.015);
-      playTone(659, now, 0.65, 0.42, 'triangle', 0.015);
-      playTone(784, now, 0.65, 0.45, 'sine', 0.015);
-    }
-
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
-      navigator.vibrate(
-        type === 'finish' ? [180, 70, 240] : type === 'switch' ? [95, 45, 115] : 45
-      );
-    }
-  } catch {
-    // Ignore audio context restrictions if user has not interacted yet
-  }
-}
+import { playTimerCue, primeAudio } from '../utils/audioCues';
 
 function formatStopwatchHero(ms: number): string {
   const safeMs = Math.max(0, ms);
@@ -142,11 +57,15 @@ export const LiveTimerBar: React.FC = () => {
     meta,
     draftWorkouts,
     viewportMode,
+    autoRestSessionOverride,
+    setAutoRestSessionOverride,
     selectTimerMode,
     startRestTimer,
     startCircuitTimer,
     finishCircuitWorkRound,
     toggleTimerRunning,
+    stepTimerBackward,
+    skipTimerForward,
     resetTimer,
     setTimerExpanded,
     setTimerFocusMode,
@@ -173,10 +92,44 @@ export const LiveTimerBar: React.FC = () => {
   const [circuitRestInput, setCircuitRestInput] = useState(String(timer.restSec ?? 0));
   const wakeLockRef = useRef<WakeLockSentinel | null>(null);
   const timerCardRef = useRef<HTMLDivElement>(null);
+  const lastCountdownBeepKeyRef = useRef<string | null>(null);
 
   const parseOrZero = (raw: string): number => {
     const parsed = parseInt(raw, 10);
     return Number.isNaN(parsed) ? 0 : Math.max(0, parsed);
+  };
+
+  // Auto-rest smart default: OFF by default for Circuit / AMRAP / EMOM unless manually toggled on
+  const activeDraft = useMemo(
+    () =>
+      draftWorkouts.find((d) => d.status !== 'completed' && d.status !== 'skipped') ||
+      draftWorkouts[0],
+    [draftWorkouts]
+  );
+  const isContinuousWorkout = useMemo(() => {
+    if (!activeDraft) return timer.mode === 'circuit';
+    return (
+      activeDraft.formatMode === 'circuit' ||
+      activeDraft.formatMode === 'amrap' ||
+      (activeDraft.formatMode === 'emom_complex' && activeDraft.emomMode === 'rotating') ||
+      /\b(circuit|hiit|emom|amrap)\b/i.test(activeDraft.workoutType || '')
+    );
+  }, [activeDraft, timer.mode]);
+
+  const effectiveAutoRest =
+    autoRestSessionOverride !== null
+      ? autoRestSessionOverride
+      : isContinuousWorkout
+      ? false
+      : meta.defaultAutoStartRestTimer;
+
+  const handleToggleAutoRest = (checked: boolean) => {
+    if (isContinuousWorkout) {
+      setAutoRestSessionOverride(checked);
+    } else {
+      setAutoRestSessionOverride(null);
+      setDefaultAutoStartRestTimer(checked);
+    }
   };
 
   const handleSwitchTimerTab = (nextTab: 'rest' | 'circuit' | 'stopwatch') => {
@@ -202,7 +155,6 @@ export const LiveTimerBar: React.FC = () => {
       });
       setTimerExpanded(true);
     } else {
-      // Switch into High-Focus Stopwatch Mode docked in 50/50 split-screen
       if (timer.isRunning) {
         resetTimer();
       }
@@ -262,7 +214,7 @@ export const LiveTimerBar: React.FC = () => {
         if (wakeLockRef.current && !wakeLockRef.current.released) return;
         wakeLockRef.current = await navigator.wakeLock.request('screen');
       } catch {
-        // Ignore browser wake lock restrictions (battery saver, unsupported context)
+        // Ignore browser wake lock restrictions
       }
     };
 
@@ -297,45 +249,141 @@ export const LiveTimerBar: React.FC = () => {
     };
   }, [isAnyTimerActive]);
 
-  // 1-second timer tick loop with differentiated Web Audio API cues
+  // Wall-clock 250ms timer sync + immediate visibilitychange catch-up (resilient to locked/backgrounded phones)
   useEffect(() => {
-    if (!timer.isRunning) return;
-    const interval = setInterval(() => {
-      const currentRem = useWorkoutStore.getState().timer.remainingSec;
-      // 3-2-1 countdown staccato pips (fires when remaining transitions 4->3, 3->2, 2->1)
-      if (soundEnabled && currentRem > 1 && currentRem <= 4) {
-        playTimerBeep('countdown');
-      }
-      const res = tickTimer();
+    if (!timer.isRunning) {
+      lastCountdownBeepKeyRef.current = null;
+      return;
+    }
+
+    const runSync = () => {
+      const res = tickTimer(Date.now());
       if (soundEnabled && res.phaseChanged) {
+        lastCountdownBeepKeyRef.current = null;
         if (res.finished) {
-          playTimerBeep('finish');
+          playTimerCue('finish');
         } else {
-          playTimerBeep('switch');
+          playTimerCue('switch');
+        }
+        return;
+      }
+
+      const latest = useWorkoutStore.getState().timer;
+      if (
+        soundEnabled &&
+        latest.isRunning &&
+        latest.remainingSec >= 1 &&
+        latest.remainingSec <= 3
+      ) {
+        const key = `${latest.phase}:${latest.currentRound}:${latest.remainingSec}`;
+        if (lastCountdownBeepKeyRef.current !== key) {
+          lastCountdownBeepKeyRef.current = key;
+          playTimerCue('countdown');
         }
       }
-    }, 1000);
-    return () => clearInterval(interval);
+    };
+
+    runSync();
+    const interval = window.setInterval(runSync, 250);
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') {
+        runSync();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.clearInterval(interval);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
   }, [timer.isRunning, soundEnabled, tickTimer]);
 
-  // Resolve current active exercise name ("NOW: ...") for preset workouts
-  const activeExerciseLabel = useMemo(() => {
+  // Two-Line NOW / NEXT Tracker computation
+  const { nowStationText, nextStationText } = useMemo(() => {
     const names =
       timer.activeExerciseNames && timer.activeExerciseNames.length > 0
         ? timer.activeExerciseNames
-        : draftWorkouts
-            .find((d) => d.status !== 'completed' && d.status !== 'skipped')
-            ?.exercises.map((e) => e.exerciseName)
-            .filter(Boolean) || [];
+        : activeDraft?.exercises.map((e) => e.exerciseName).filter(Boolean) || [];
 
-    if (names.length === 0) return null;
-    if (timer.mode === 'circuit' && timer.rotateExercisesPerRound) {
-      const idx = (Math.max(1, timer.currentRound) - 1) % names.length;
-      return names[idx];
+    const stationForRound = (roundNum: number): string | null => {
+      if (names.length === 0) return null;
+      if (timer.mode === 'circuit' && (timer.rotateExercisesPerRound || names.length > 1)) {
+        const idx = (Math.max(1, roundNum) - 1) % names.length;
+        return `${idx + 1}. ${names[idx]}`;
+      }
+      return names[0];
+    };
+
+    if (timer.phase === 'prep') {
+      const firstMove = stationForRound(1) || timer.sessionLabel || 'Round 1';
+      const nextAfterFirst =
+        timer.mode === 'circuit'
+          ? timer.restSec > 0
+            ? `Rest (${timer.restSec}s)`
+            : timer.totalRounds > 1
+            ? stationForRound(2) || 'Round 2'
+            : 'Finish'
+          : 'Finish';
+      return {
+        nowStationText: firstMove,
+        nextStationText: nextAfterFirst,
+      };
     }
-    if (names.length === 1) return names[0];
-    return names.slice(0, 3).join(' · ') + (names.length > 3 ? ` +${names.length - 3}` : '');
-  }, [timer.activeExerciseNames, timer.mode, timer.rotateExercisesPerRound, timer.currentRound, draftWorkouts]);
+
+    if (timer.mode === 'circuit') {
+      if (timer.phase === 'work') {
+        const currentMove =
+          stationForRound(timer.currentRound) || `Round ${timer.currentRound}`;
+        let nextLine = 'Session Complete';
+        if (timer.restSec > 0 && timer.currentRound <= timer.totalRounds) {
+          const nextRoundMove =
+            timer.currentRound < timer.totalRounds
+              ? stationForRound(timer.currentRound + 1)
+              : null;
+          nextLine = nextRoundMove
+            ? `Rest (${timer.restSec}s) → ${nextRoundMove}`
+            : `Rest (${timer.restSec}s)`;
+        } else if (timer.currentRound < timer.totalRounds) {
+          nextLine =
+            stationForRound(timer.currentRound + 1) || `Round ${timer.currentRound + 1}`;
+        }
+        return { nowStationText: currentMove, nextStationText: nextLine };
+      }
+
+      // Circuit REST phase
+      const upcomingMove =
+        timer.currentRound < timer.totalRounds
+          ? stationForRound(timer.currentRound + 1) || `Round ${timer.currentRound + 1}`
+          : 'Session Complete';
+      return {
+        nowStationText: `Rest · Round ${timer.currentRound}`,
+        nextStationText:
+          timer.currentRound < timer.totalRounds
+            ? `Round ${timer.currentRound + 1} · ${upcomingMove}`
+            : 'Session Complete',
+      };
+    }
+
+    // Countdown / AMRAP / Rest mode
+    const primaryLabel =
+      names.length > 1
+        ? names.slice(0, 2).join(' · ') + (names.length > 2 ? ` +${names.length - 2}` : '')
+        : names[0] || timer.sessionLabel || (timer.isWorkCountdown ? 'Active Cap' : 'Rest');
+    return {
+      nowStationText: primaryLabel,
+      nextStationText: timer.isWorkCountdown ? 'Time Cap Complete' : 'Next Set Ready',
+    };
+  }, [
+    timer.activeExerciseNames,
+    timer.mode,
+    timer.rotateExercisesPerRound,
+    timer.phase,
+    timer.currentRound,
+    timer.totalRounds,
+    timer.restSec,
+    timer.sessionLabel,
+    timer.isWorkCountdown,
+    activeDraft,
+  ]);
 
   const progressPct =
     timer.totalPhaseSec > 0
@@ -353,13 +401,7 @@ export const LiveTimerBar: React.FC = () => {
 
   // Phase color coding: GET READY = Amber (#f59e0b), WORK = Emerald (#10b981), REST = Sky (#38bdf8)
   const phaseColor = isPrepPhase ? '#f59e0b' : isWorkPhase ? '#10b981' : '#38bdf8';
-  const phaseBadgeLabel = isPrepPhase
-    ? 'GET READY'
-    : isWorkPhase
-    ? 'WORK'
-    : timer.mode === 'circuit'
-    ? 'REST'
-    : 'REST';
+  const phaseBadgeLabel = isPrepPhase ? 'GET READY' : isWorkPhase ? 'WORK' : 'REST';
   const phaseGlowClass = isStopwatchFocus
     ? 'timer-focus-glow-orange'
     : isPrepPhase
@@ -368,8 +410,9 @@ export const LiveTimerBar: React.FC = () => {
     ? 'timer-focus-glow-emerald'
     : 'timer-focus-glow-sky';
 
-  const ringSize = 152;
-  const ringStrokeWidth = 10;
+  // 220px diameter SVG progress ring with 12px stroke
+  const ringSize = 220;
+  const ringStrokeWidth = 12;
   const ringRadius = (ringSize - ringStrokeWidth) / 2;
   const ringCircumference = 2 * Math.PI * ringRadius;
   const remainingFraction = isRepBasedWork
@@ -379,10 +422,30 @@ export const LiveTimerBar: React.FC = () => {
     : 0;
   const ringDashOffset = -ringCircumference * (1 - remainingFraction);
 
+  const handleTogglePlayPause = () => {
+    primeAudio();
+    toggleTimerRunning();
+  };
+
+  const handleStepBack = () => {
+    primeAudio();
+    lastCountdownBeepKeyRef.current = null;
+    stepTimerBackward();
+  };
+
+  const handleSkipForward = () => {
+    primeAudio();
+    lastCountdownBeepKeyRef.current = null;
+    const res = skipTimerForward();
+    if (soundEnabled && res.phaseChanged) {
+      playTimerCue(res.finished ? 'finish' : 'switch');
+    }
+  };
+
   const isForcedMobile = viewportMode === 'mobile';
   const isForcedDesktop = viewportMode === 'desktop';
 
-  // 50/50 Split-Screen Focus Mode (docked in-flow at bottom taking ~48vh while workout log scrolls independently above)
+  // 50/50 Split-Screen Focus Mode (docked cleanly at bottom while workout log scrolls independently above)
   if (isFocusSplitMode) {
     return (
       <section
@@ -394,9 +457,9 @@ export const LiveTimerBar: React.FC = () => {
           borderColor: isStopwatchFocus ? 'var(--accent-orange)' : phaseColor,
           color: 'var(--text-primary)',
         }}
-        className={`shrink-0 h-[48vh] max-h-[48dvh] min-h-[296px] w-full border-t-2 rounded-t-3xl shadow-2xl z-30 flex flex-col overflow-hidden transition-colors duration-200 ${phaseGlowClass}`}
+        className={`shrink-0 h-[50vh] max-h-[54dvh] min-h-[364px] w-full border-t-2 rounded-t-3xl shadow-2xl z-30 flex flex-col overflow-hidden transition-colors duration-200 ${phaseGlowClass}`}
       >
-        <div className="max-w-3xl w-full h-full mx-auto px-4 py-3 sm:px-5 sm:py-3.5 flex flex-col justify-between gap-2 min-h-0">
+        <div className="max-w-3xl w-full h-full mx-auto px-3.5 py-2.5 sm:px-5 sm:py-3 flex flex-col justify-between gap-1.5 min-h-0">
           {/* Focus Header Bar */}
           <div className="flex items-center justify-between gap-2 shrink-0">
             <div className="flex items-center gap-2 min-w-0">
@@ -454,6 +517,7 @@ export const LiveTimerBar: React.FC = () => {
                 type="button"
                 onClick={() => setTimerFocusMode(false)}
                 title="Minimize to compact bar while timer keeps running"
+                aria-label="Minimize timer"
                 className="tactile-btn px-2.5 py-1.5 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[11px] font-bold text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
               >
                 <Minimize2 className="w-3.5 h-3.5" />
@@ -465,7 +529,6 @@ export const LiveTimerBar: React.FC = () => {
           {isStopwatchFocus ? (
             /* HIGH-FOCUS STOPWATCH MODE */
             <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5">
-              {/* Mode Switcher Tabs inside Stopwatch Focus */}
               <div className="flex items-center justify-center shrink-0">
                 <div className="inline-flex rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] p-0.5">
                   <button
@@ -492,7 +555,6 @@ export const LiveTimerBar: React.FC = () => {
                 </div>
               </div>
 
-              {/* Hero Stopwatch Digits */}
               <div className="text-center shrink-0">
                 <div className="text-5xl font-mono font-bold tracking-tight tabular-nums leading-none text-[var(--text-primary)]">
                   {formatStopwatchHero(totalStopwatchMs)}
@@ -504,7 +566,6 @@ export const LiveTimerBar: React.FC = () => {
                 )}
               </div>
 
-              {/* Action Buttons: Start/Pause, Lap/Split, Reset */}
               <div className="flex items-center justify-center gap-2 shrink-0">
                 <button
                   type="button"
@@ -551,7 +612,6 @@ export const LiveTimerBar: React.FC = () => {
                 </button>
               </div>
 
-              {/* Scrollable Split List */}
               <div className="flex-1 min-h-0 overflow-y-auto overscroll-contain rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-2">
                 {sessionStopwatchLaps.length === 0 ? (
                   <div className="h-full flex items-center justify-center text-[11px] text-[var(--text-muted)]">
@@ -580,25 +640,51 @@ export const LiveTimerBar: React.FC = () => {
               </div>
             </div>
           ) : (
-            /* HIGH-FOCUS INTERVAL / EMOM / AMRAP / COUNTDOWN RING */
+            /* HIGH-FOCUS INTERVAL / EMOM / AMRAP / COUNTDOWN RING + TWO-LINE NOW/NEXT + FLANKING SKIP CONTROLS */
             <>
-              {/* Active Exercise Name ("NOW: ...") */}
-              {activeExerciseLabel && (
-                <div className="flex items-center justify-center shrink-0">
-                  <div className="max-w-full px-3 py-1 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] text-xs sm:text-sm font-display font-bold text-[var(--text-primary)] truncate">
-                    <span style={{ color: phaseColor }} className="font-extrabold mr-1.5">
-                      {isPrepPhase ? 'UP NEXT:' : 'NOW:'}
-                    </span>
-                    {activeExerciseLabel}
-                  </div>
+              {/* Bold Two-Line NOW / NEXT Tracker */}
+              <div className="shrink-0 w-full max-w-md mx-auto rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-1.5 space-y-0.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span
+                    style={{
+                      backgroundColor: `${phaseColor}24`,
+                      color: phaseColor,
+                    }}
+                    className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0"
+                  >
+                    {isPrepPhase ? 'GET READY' : 'NOW'}
+                  </span>
+                  <span className="font-display font-extrabold text-sm sm:text-base text-[var(--text-primary)] truncate">
+                    {nowStationText}
+                  </span>
                 </div>
-              )}
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] shrink-0">
+                    NEXT
+                  </span>
+                  <span className="text-xs font-semibold text-[var(--text-secondary)] truncate">
+                    {nextStationText}
+                  </span>
+                </div>
+              </div>
 
-              {/* Center Interactive SVG Progress Ring (Tap ring to toggle Pause / Resume) */}
-              <div className="flex-1 min-h-0 flex items-center justify-center">
+              {/* Flanking Back (<) + 220px SVG Progress Ring + Skip (>) */}
+              <div className="flex-1 min-h-0 flex items-center justify-center gap-3 sm:gap-5">
+                {/* Left (<): Restart current interval if >3s elapsed, else step back to previous interval/round */}
                 <button
                   type="button"
-                  onClick={isRepBasedWork ? finishCircuitWorkRound : toggleTimerRunning}
+                  onClick={handleStepBack}
+                  aria-label="Restart interval or previous round"
+                  title="Restart interval (>3s elapsed) or step back (≤3s)"
+                  className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
+                >
+                  <ChevronLeft className="w-6 h-6" />
+                </button>
+
+                {/* Center 220px Interactive SVG Ring (Tap to Pause / Resume) */}
+                <button
+                  type="button"
+                  onClick={isRepBasedWork ? finishCircuitWorkRound : handleTogglePlayPause}
                   aria-label={
                     isRepBasedWork
                       ? 'Finish round'
@@ -613,7 +699,7 @@ export const LiveTimerBar: React.FC = () => {
                       ? 'Tap ring to pause'
                       : 'Tap ring to resume'
                   }
-                  className="relative flex items-center justify-center cursor-pointer active:scale-[0.97] transition-transform focus:outline-none group"
+                  className="relative flex items-center justify-center cursor-pointer active:scale-[0.98] transition-transform focus:outline-none group shrink-0"
                   style={{ width: ringSize, height: ringSize }}
                 >
                   <svg
@@ -623,7 +709,6 @@ export const LiveTimerBar: React.FC = () => {
                     className="block"
                     aria-hidden="true"
                   >
-                    {/* Track Ring */}
                     <circle
                       cx={ringSize / 2}
                       cy={ringSize / 2}
@@ -632,7 +717,6 @@ export const LiveTimerBar: React.FC = () => {
                       stroke="var(--border-subtle)"
                       strokeWidth={ringStrokeWidth}
                     />
-                    {/* Clockwise Depleting Progress Arc */}
                     <circle
                       cx={ringSize / 2}
                       cy={ringSize / 2}
@@ -645,15 +729,14 @@ export const LiveTimerBar: React.FC = () => {
                       strokeDashoffset={ringDashOffset}
                       transform={`rotate(-90 ${ringSize / 2} ${ringSize / 2})`}
                       style={{
-                        transition: 'stroke-dashoffset 0.85s linear, stroke 0.25s ease',
+                        transition: 'stroke-dashoffset 0.25s linear, stroke 0.25s ease',
                       }}
                     />
                   </svg>
 
-                  {/* Center Readout */}
                   <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3 select-none">
                     <span
-                      className="text-[11px] font-extrabold uppercase tracking-[0.14em]"
+                      className="text-[11px] font-extrabold uppercase tracking-[0.16em]"
                       style={{ color: phaseColor }}
                     >
                       {!timer.isRunning && timer.remainingSec > 0 && timer.hasStartedSession
@@ -662,10 +745,7 @@ export const LiveTimerBar: React.FC = () => {
                         ? 'DONE'
                         : phaseBadgeLabel}
                     </span>
-                    <span
-                      className="font-mono font-extrabold tracking-tight tabular-nums leading-none mt-1 text-[var(--text-primary)]"
-                      style={{ fontSize: '40px', fontVariantNumeric: 'tabular-nums' }}
-                    >
+                    <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tight tabular-nums leading-none mt-1 text-[var(--text-primary)]">
                       {isRepBasedWork
                         ? 'REPS'
                         : isPrepPhase
@@ -674,12 +754,23 @@ export const LiveTimerBar: React.FC = () => {
                     </span>
                     <span className="mt-1.5 text-[10px] font-semibold text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
                       {isRepBasedWork
-                        ? 'Tap to finish round'
+                        ? 'Tap to finish'
                         : timer.isRunning
-                        ? 'Tap ring to pause'
-                        : 'Tap ring to start'}
+                        ? 'Tap to pause'
+                        : 'Tap to start'}
                     </span>
                   </div>
+                </button>
+
+                {/* Right (>): Immediately advance to next phase & play transition chime */}
+                <button
+                  type="button"
+                  onClick={handleSkipForward}
+                  aria-label="Skip to next interval"
+                  title="Skip to next interval / phase"
+                  className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
+                >
+                  <ChevronRight className="w-6 h-6" />
                 </button>
               </div>
 
@@ -688,7 +779,10 @@ export const LiveTimerBar: React.FC = () => {
                 {isRepBasedWork ? (
                   <button
                     type="button"
-                    onClick={finishCircuitWorkRound}
+                    onClick={() => {
+                      primeAudio();
+                      finishCircuitWorkRound();
+                    }}
                     className="tactile-btn px-4 py-2 rounded-2xl text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm"
                     style={{ backgroundColor: phaseColor }}
                   >
@@ -700,7 +794,7 @@ export const LiveTimerBar: React.FC = () => {
                 ) : (
                   <button
                     type="button"
-                    onClick={toggleTimerRunning}
+                    onClick={handleTogglePlayPause}
                     className="tactile-btn px-5 py-2 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 shadow-sm text-white"
                     style={{ backgroundColor: phaseColor }}
                   >
@@ -748,7 +842,7 @@ export const LiveTimerBar: React.FC = () => {
     );
   }
 
-  // COMPACT FLOATING / EXPANDABLE TIMER BAR (when not in 50/50 Split-Screen Focus Mode)
+  // COMPACT FLOATING / EXPANDABLE TIMER BAR
   const containerPositionClass = isForcedMobile
     ? 'sticky bottom-14 left-0 right-0 z-30 px-2.5 pb-1'
     : isForcedDesktop
@@ -830,9 +924,7 @@ export const LiveTimerBar: React.FC = () => {
                 ) : (
                   <span className="text-[11px] sm:text-xs font-medium opacity-75 truncate">
                     Timer
-                    {meta.defaultAutoStartRestTimer && (
-                      <span className="hidden sm:inline"> • Auto</span>
-                    )}
+                    {effectiveAutoRest && <span className="hidden sm:inline"> • Auto</span>}
                   </span>
                 )}
 
@@ -862,7 +954,10 @@ export const LiveTimerBar: React.FC = () => {
                       type="button"
                       data-tooltip={`Start ${sec}s rest countdown`}
                       title={`Start ${sec}s rest countdown`}
-                      onClick={() => startRestTimer(sec)}
+                      onClick={() => {
+                        primeAudio();
+                        startRestTimer(sec);
+                      }}
                       className="tactile-pill px-2 py-1 text-xs font-semibold tabular-nums rounded-lg bg-slate-100 hover:bg-orange-500 hover:text-white dark:bg-slate-800 dark:hover:bg-orange-500 transition-colors"
                     >
                       {sec === 120 ? '2m' : `${sec}s`}
@@ -887,7 +982,10 @@ export const LiveTimerBar: React.FC = () => {
               {isRepBasedWork ? (
                 <button
                   type="button"
-                  onClick={finishCircuitWorkRound}
+                  onClick={() => {
+                    primeAudio();
+                    finishCircuitWorkRound();
+                  }}
                   className="px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs flex items-center gap-1 transition-all bg-emerald-500 hover:bg-emerald-600 text-white"
                 >
                   <Zap className="w-3.5 h-3.5" />
@@ -900,7 +998,7 @@ export const LiveTimerBar: React.FC = () => {
                   type="button"
                   data-tooltip={timer.isRunning ? 'Pause timer' : 'Start timer'}
                   title={timer.isRunning ? 'Pause timer' : 'Start timer'}
-                  onClick={toggleTimerRunning}
+                  onClick={handleTogglePlayPause}
                   style={timer.isRunning ? { backgroundColor: phaseColor } : undefined}
                   className={`tactile-btn px-2.5 sm:px-3 py-1.5 rounded-xl font-semibold text-xs flex items-center gap-1 transition-all text-white ${
                     timer.isRunning ? '' : 'bg-orange-500 hover:bg-orange-600'
@@ -923,6 +1021,7 @@ export const LiveTimerBar: React.FC = () => {
                 onClick={resetTimer}
                 data-tooltip="Reset timer"
                 title="Reset timer"
+                aria-label="Reset timer"
                 className="p-1.5 sm:p-2 rounded-xl hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
               >
                 <RotateCcw className="w-4 h-4" />
@@ -935,6 +1034,7 @@ export const LiveTimerBar: React.FC = () => {
                   timer.isExpanded ? 'Collapse timer drawer' : 'Timer presets & EMOM'
                 }
                 title={timer.isExpanded ? 'Collapse timer drawer' : 'Expand timer settings'}
+                aria-label={timer.isExpanded ? 'Collapse timer settings' : 'Expand timer settings'}
                 className="p-1.5 sm:p-2 rounded-xl hover:bg-black/10 dark:hover:bg-white/10 transition-colors"
               >
                 {timer.isExpanded ? (
@@ -987,7 +1087,6 @@ export const LiveTimerBar: React.FC = () => {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5">
-                  {/* Compact Lead-In Prep Pill */}
                   <div
                     title="Lead-in GET READY prep countdown before Round 1"
                     className="inline-flex items-center gap-1 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-2 py-1"
@@ -1012,13 +1111,17 @@ export const LiveTimerBar: React.FC = () => {
                   </div>
 
                   <label
-                    title="Automatically start rest countdown whenever you enter a set's reps"
+                    title={
+                      isContinuousWorkout
+                        ? 'Off by default for Circuits, AMRAPs & EMOMs — toggle on for this session'
+                        : 'Automatically start rest countdown whenever you enter a set'
+                    }
                     className="flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 cursor-pointer"
                   >
                     <input
                       type="checkbox"
-                      checked={meta.defaultAutoStartRestTimer}
-                      onChange={(e) => setDefaultAutoStartRestTimer(e.target.checked)}
+                      checked={effectiveAutoRest}
+                      onChange={(e) => handleToggleAutoRest(e.target.checked)}
                       className="rounded border-slate-300 text-orange-500 focus:ring-orange-500"
                     />
                     Auto-rest
@@ -1029,6 +1132,7 @@ export const LiveTimerBar: React.FC = () => {
                     onClick={() => setTimerSoundEnabled(!soundEnabled)}
                     data-tooltip={soundEnabled ? 'Mute timer beeps' : 'Unmute timer beeps'}
                     title="Toggle audio & vibration alerts"
+                    aria-label={soundEnabled ? 'Mute timer beeps' : 'Unmute timer beeps'}
                     className="p-1.5 rounded-lg bg-[var(--bg-inset)] text-[var(--text-secondary)] border border-[var(--border-subtle)]"
                   >
                     {soundEnabled ? (
@@ -1058,7 +1162,10 @@ export const LiveTimerBar: React.FC = () => {
                       <button
                         key={preset.sec}
                         type="button"
-                        onClick={() => startRestTimer(preset.sec)}
+                        onClick={() => {
+                          primeAudio();
+                          startRestTimer(preset.sec);
+                        }}
                         className={`px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums transition-all ${
                           timer.mode === 'rest' &&
                           (timer.postPrepSec || timer.totalPhaseSec) === preset.sec
@@ -1082,7 +1189,10 @@ export const LiveTimerBar: React.FC = () => {
                       />
                       <button
                         type="button"
-                        onClick={() => startRestTimer(parseOrZero(customRestInput))}
+                        onClick={() => {
+                          primeAudio();
+                          startRestTimer(parseOrZero(customRestInput));
+                        }}
                         className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] hover:bg-orange-500 hover:text-white transition-colors"
                       >
                         Set Sec
@@ -1103,10 +1213,17 @@ export const LiveTimerBar: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          primeAudio();
                           setCircuitRoundsInput('15');
                           setCircuitWorkInput('60');
                           setCircuitRestInput('0');
-                          startCircuitTimer(15, 60, 0, { sessionLabel: '15m EMOM' });
+                          startCircuitTimer(15, 60, 0, {
+                            sessionLabel: '15m EMOM',
+                            activeExerciseNames: activeDraft?.exercises
+                              .map((e) => e.exerciseName)
+                              .filter(Boolean),
+                            rotateExercisesPerRound: true,
+                          });
                         }}
                         className="text-[11px] px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold hover:bg-orange-500/20"
                       >
@@ -1115,10 +1232,17 @@ export const LiveTimerBar: React.FC = () => {
                       <button
                         type="button"
                         onClick={() => {
+                          primeAudio();
                           setCircuitRoundsInput('12');
                           setCircuitWorkInput('40');
                           setCircuitRestInput('20');
-                          startCircuitTimer(12, 40, 20, { sessionLabel: '12× 40s/20s Circuit' });
+                          startCircuitTimer(12, 40, 20, {
+                            sessionLabel: '12× 40s/20s Circuit',
+                            activeExerciseNames: activeDraft?.exercises
+                              .map((e) => e.exerciseName)
+                              .filter(Boolean),
+                            rotateExercisesPerRound: true,
+                          });
                         }}
                         className="text-[11px] px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold hover:bg-orange-500/20"
                       >
@@ -1178,13 +1302,22 @@ export const LiveTimerBar: React.FC = () => {
                     </div>
                     <button
                       type="button"
-                      onClick={() =>
+                      onClick={() => {
+                        primeAudio();
                         startCircuitTimer(
                           parseOrZero(circuitRoundsInput),
                           parseOrZero(circuitWorkInput),
-                          parseOrZero(circuitRestInput)
-                        )
-                      }
+                          parseOrZero(circuitRestInput),
+                          {
+                            sessionLabel: activeDraft?.workoutTitleSnapshot,
+                            activeExerciseNames: activeDraft?.exercises
+                              .map((e) => e.exerciseName)
+                              .filter(Boolean),
+                            rotateExercisesPerRound:
+                              (activeDraft?.exercises?.length || 0) > 1,
+                          }
+                        );
+                      }}
                       className="py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-xs flex items-center justify-center gap-1 shadow-sm transition-colors"
                     >
                       <Zap className="w-3.5 h-3.5" /> Start

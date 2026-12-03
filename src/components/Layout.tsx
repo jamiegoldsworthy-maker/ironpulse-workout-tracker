@@ -138,33 +138,47 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     return unsubscribe;
   }, [syncGoogleTasksRuntimeState]);
 
-  // Flush queued Google Tasks ops automatically on:
-  // 1. window 'online' event
-  // 2. document 'visibilitychange' (returning to foreground)
-  // 3. fresh Google OAuth token acquisition (sign-in / reconnect)
+  // Coalesced 1000ms debounced flush for online / visibilitychange / token-acquired events
   useEffect(() => {
+    let flushTimer: number | null = null;
+    const scheduleFlush = (mode: 'all' | 'tasks' = 'all') => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      if (flushTimer !== null) {
+        window.clearTimeout(flushTimer);
+      }
+      flushTimer = window.setTimeout(() => {
+        flushTimer = null;
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+        const st = useWorkoutStore.getState();
+        if (mode === 'tasks' && !st.offlineSyncQueue.firestoreSyncNeeded) {
+          if (st.pendingGoogleTasksCount > 0) {
+            void flushGoogleTasksQueue();
+          }
+          return;
+        }
+        if (st.offlineSyncQueue.firestoreSyncNeeded || st.pendingGoogleTasksCount > 0) {
+          void flushOfflineSyncQueue();
+        }
+      }, 1000);
+    };
+
     const handleOnline = () => {
       setOnlineStatus(true);
-      void flushOfflineSyncQueue();
+      scheduleFlush('all');
     };
     const handleOffline = () => {
       setOnlineStatus(false);
     };
     const handleVisibilityChange = () => {
-      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        const st = useWorkoutStore.getState();
-        if (st.pendingGoogleTasksCount > 0) {
-          void flushGoogleTasksQueue();
-        } else if (st.offlineSyncQueue.pendingCount > 0) {
-          void flushOfflineSyncQueue();
-        }
+      if (document.visibilityState === 'visible') {
+        scheduleFlush('all');
       }
     };
     const handleGoogleTokenAcquired = (ev: Event) => {
       const detail = (ev as CustomEvent<{ token?: string; ttlSeconds?: number }>).detail;
       if (detail?.token) {
         cacheGoogleTasksToken(detail.token, detail.ttlSeconds || 3500);
-        void flushGoogleTasksQueue();
+        scheduleFlush('tasks');
       }
     };
 
@@ -172,10 +186,10 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     setOnlineStatus(currentlyOnline);
     if (
       currentlyOnline &&
-      (useWorkoutStore.getState().offlineSyncQueue.pendingCount > 0 ||
+      (useWorkoutStore.getState().offlineSyncQueue.firestoreSyncNeeded ||
         useWorkoutStore.getState().pendingGoogleTasksCount > 0)
     ) {
-      void flushOfflineSyncQueue();
+      scheduleFlush('all');
     }
 
     window.addEventListener('online', handleOnline);
@@ -183,6 +197,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     window.addEventListener('ironpulse:google-token-acquired', handleGoogleTokenAcquired);
     return () => {
+      if (flushTimer !== null) window.clearTimeout(flushTimer);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
       document.removeEventListener('visibilitychange', handleVisibilityChange);

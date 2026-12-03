@@ -49,6 +49,7 @@ import {
   syncSingleScheduleTask,
 } from '../lib/googleTasks';
 import {
+  hasCompletedLogForScheduleItem,
   mergeDailyScheduleByTimestamp,
   normalizeDailySchedule,
   normalizeLogStatus,
@@ -59,6 +60,7 @@ import {
   computeAmrapExercises,
   expandLadderSequence,
   formatDisplayId,
+  formatLocalIsoDate,
   getTodayIsoDate,
   inferDefaultMetricType,
   recalculateLoggedExercise,
@@ -104,7 +106,7 @@ export function shouldAutoResetLogDateToToday(): boolean {
     const parsed = JSON.parse(raw) as { ts?: number; calendarDate?: string } | number;
     const today = getTodayIsoDate();
     if (typeof parsed === 'number') {
-      const lastDay = new Date(parsed).toISOString().slice(0, 10);
+      const lastDay = formatLocalIsoDate(new Date(parsed));
       return Date.now() - parsed >= LOG_INACTIVITY_RESET_MS || lastDay !== today;
     }
     if (!parsed || typeof parsed.ts !== 'number') return true;
@@ -278,6 +280,8 @@ export interface LiveTimerState {
   rotateExercisesPerRound?: boolean;
   remainingSec: number;
   totalPhaseSec: number;
+  /** Wall-clock epoch ms when the active phase ends (null when paused/idle) */
+  phaseEndsAt: number | null;
   currentRound: number;
   totalRounds: number;
   workSec: number;
@@ -315,6 +319,8 @@ interface WorkoutStoreState {
 
   // Live Timer & Session Stopwatch
   timer: LiveTimerState;
+  /** Optional per-session override for Auto-Rest (null = use smart workout-type default) */
+  autoRestSessionOverride: boolean | null;
   sessionStopwatchStartMs: number | null;
   sessionStopwatchAccumulatedMs: number;
   sessionStopwatchLaps: StopwatchLap[];
@@ -469,8 +475,19 @@ interface WorkoutStoreState {
   resetTimer: () => void;
   setTimerExpanded: (expanded: boolean) => void;
   setTimerFocusMode: (focused: boolean) => void;
+  setAutoRestSessionOverride: (override: boolean | null) => void;
+  stepTimerBackward: () => { phaseChanged: boolean; restartedCurrent: boolean };
+  skipTimerForward: () => {
+    phaseChanged: boolean;
+    finished: boolean;
+    nextPhase?: 'prep' | 'work' | 'rest';
+  };
+  syncTimerActiveExercises: (
+    exerciseNames: string[],
+    rotateExercisesPerRound?: boolean
+  ) => void;
   closeTimer: () => void;
-  tickTimer: () => {
+  tickTimer: (nowMs?: number) => {
     phaseChanged: boolean;
     finished: boolean;
     nextPhase?: 'prep' | 'work' | 'rest';
@@ -1511,11 +1528,13 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         isWorkCountdown: false,
         remainingSec: 60,
         totalPhaseSec: 60,
+        phaseEndsAt: null,
         currentRound: 1,
         totalRounds: 10,
         workSec: 60,
         restSec: 0,
       },
+      autoRestSessionOverride: null,
       sessionStopwatchStartMs: null,
       sessionStopwatchAccumulatedMs: 0,
       sessionStopwatchLaps: [],
@@ -1543,13 +1562,15 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
       queueOfflineSync: (kind) => {
         const prev = get().offlineSyncQueue;
         const nowIso = new Date().toISOString();
+        const needsFirestore =
+          prev.firestoreSyncNeeded || kind === 'firestore' || kind === 'both';
+        const pendingTaskOps = getPendingSingleTaskOpsCount();
         set({
           offlineSyncQueue: {
-            firestoreSyncNeeded:
-              prev.firestoreSyncNeeded || kind === 'firestore' || kind === 'both',
-            googleTasksSyncNeeded:
-              prev.googleTasksSyncNeeded || kind === 'tasks' || kind === 'both',
-            pendingCount: prev.pendingCount + 1,
+            firestoreSyncNeeded: needsFirestore,
+            // Single source of truth: derive Google Tasks pending flag from wt_gtasks_pending_ops
+            googleTasksSyncNeeded: pendingTaskOps > 0,
+            pendingCount: (needsFirestore ? Math.max(1, prev.pendingCount) : 0) + pendingTaskOps,
             queuedAt: prev.queuedAt || nowIso,
           },
         });
@@ -1561,13 +1582,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         }
         const state = get();
         const queue = state.offlineSyncQueue;
-        const hasPendingTaskOps = getPendingSingleTaskOpsCount() > 0;
-        if (
-          !queue.firestoreSyncNeeded &&
-          !queue.googleTasksSyncNeeded &&
-          queue.pendingCount === 0 &&
-          !hasPendingTaskOps
-        ) {
+        const pendingTaskOps = getPendingSingleTaskOpsCount();
+        if (!queue.firestoreSyncNeeded && pendingTaskOps === 0) {
           return { flushedFirestore: false, flushedTasks: false };
         }
 
@@ -1584,27 +1600,24 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           flushedFirestore = true;
         }
 
-        if (queue.googleTasksSyncNeeded || hasPendingTaskOps) {
+        // Flush wt_gtasks_pending_ops directly (no redundant second Master Sync after draining)
+        if (pendingTaskOps > 0) {
           const flushedOpsCount = await flushQueuedSingleTaskOps();
-          if (getCachedGoogleTasksToken()) {
-            const tasksRes = await get().runGoogleTasksSync(false);
-            if (tasksRes.ok) {
-              flushedTasks = true;
-            }
-          } else if (flushedOpsCount > 0 && getPendingSingleTaskOpsCount() === 0) {
+          if (flushedOpsCount > 0 && getPendingSingleTaskOpsCount() === 0) {
             flushedTasks = true;
           }
         }
 
         const stillNeedsFirestore = queue.firestoreSyncNeeded && !flushedFirestore;
-        const stillNeedsTasks =
-          (queue.googleTasksSyncNeeded || getPendingSingleTaskOpsCount() > 0) && !flushedTasks;
+        const remainingTaskOps = getPendingSingleTaskOpsCount();
+        const stillNeedsTasks = remainingTaskOps > 0;
 
         set({
+          pendingGoogleTasksCount: remainingTaskOps,
           offlineSyncQueue: {
             firestoreSyncNeeded: stillNeedsFirestore,
             googleTasksSyncNeeded: stillNeedsTasks,
-            pendingCount: stillNeedsFirestore || stillNeedsTasks ? queue.pendingCount : 0,
+            pendingCount: (stillNeedsFirestore ? 1 : 0) + remainingTaskOps,
             queuedAt: stillNeedsFirestore || stillNeedsTasks ? queue.queuedAt : undefined,
           },
           ...(flushedFirestore || flushedTasks
@@ -2036,6 +2049,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           activeSessionGroupUuid: sessionGroupUuid,
           draftWorkouts: drafts,
           timer: nextTimer,
+          autoRestSessionOverride: null,
         });
       },
 
@@ -3350,7 +3364,14 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               )
             );
           }
-          await Promise.all(ops).catch(() => {});
+          await Promise.all(ops).catch((err) => {
+            console.error('[Sync] Failed to sync workout status change:', err);
+            set({
+              syncStatus: 'error',
+              lastSyncError: getErrorMessage(err, 'Failed to sync workout status to cloud'),
+            });
+            get().queueOfflineSync('firestore');
+          });
         }
       },
 
@@ -3441,14 +3462,22 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
 
         if (state.authUser) {
           const uid = state.authUser.uid;
-          await removeFirestoreDoc('wt_logs', logUuid).catch(() => {});
+          const reportResetSyncError = (err: unknown) => {
+            console.error('[Sync] Failed to sync workout reset to Firestore:', err);
+            set({
+              syncStatus: 'error',
+              lastSyncError: getErrorMessage(err, 'Failed to sync workout reset to cloud'),
+            });
+            get().queueOfflineSync('firestore');
+          };
+          await removeFirestoreDoc('wt_logs', logUuid).catch(reportResetSyncError);
           if (nextSchedules[draft.date]) {
             await upsertFirestoreDoc(
               'wt_schedule',
               `${uid}_${draft.date}`,
               nextSchedules[draft.date],
               uid
-            ).catch(() => {});
+            ).catch(reportResetSyncError);
           }
         }
       },
@@ -3713,6 +3742,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               isWorkCountdown: false,
               remainingSec: cleanRest,
               totalPhaseSec: cleanRest,
+              phaseEndsAt: null,
             },
           });
         } else {
@@ -3740,6 +3770,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               restSec: cleanRest,
               remainingSec: cleanWork,
               totalPhaseSec: cleanWork,
+              phaseEndsAt: null,
             },
           });
         }
@@ -3752,6 +3783,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         const prepSec = options?.skipPrep ? 0 : get().meta.timerPrepSeconds ?? 5;
         const targetPhase: 'work' | 'rest' = options?.isWorkCountdown ? 'work' : 'rest';
         const usePrep = prepSec > 0;
+        const initialSec = usePrep ? prepSec : sec;
+        const now = Date.now();
         set({
           timer: {
             ...get().timer,
@@ -3768,8 +3801,9 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             sessionLabel: options?.sessionLabel,
             activeExerciseNames: options?.activeExerciseNames,
             rotateExercisesPerRound: false,
-            remainingSec: usePrep ? prepSec : sec,
-            totalPhaseSec: usePrep ? prepSec : sec,
+            remainingSec: initialSec,
+            totalPhaseSec: initialSec,
+            phaseEndsAt: now + initialSec * 1000,
           },
         });
       },
@@ -3783,6 +3817,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         const cleanRest = Number.isNaN(pRest) ? 0 : Math.max(0, pRest);
         const prepSec = options?.skipPrep ? 0 : get().meta.timerPrepSeconds ?? 5;
         const usePrep = cleanWork > 0 && prepSec > 0;
+        const initialSec = usePrep ? prepSec : cleanWork;
+        const now = Date.now();
         set({
           timer: {
             isOpen: true,
@@ -3798,8 +3834,9 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             sessionLabel: options?.sessionLabel,
             activeExerciseNames: options?.activeExerciseNames,
             rotateExercisesPerRound: Boolean(options?.rotateExercisesPerRound),
-            remainingSec: usePrep ? prepSec : cleanWork,
-            totalPhaseSec: usePrep ? prepSec : cleanWork,
+            remainingSec: initialSec,
+            totalPhaseSec: initialSec,
+            phaseEndsAt: cleanWork > 0 ? now + initialSec * 1000 : null,
             currentRound: 1,
             totalRounds: cleanRounds,
             workSec: cleanWork,
@@ -3811,6 +3848,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
       finishCircuitWorkRound: () => {
         const t = get().timer;
         if (t.mode !== 'circuit') return;
+        const now = Date.now();
         if (t.restSec > 0 && t.currentRound <= t.totalRounds) {
           set({
             timer: {
@@ -3820,6 +3858,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               hasStartedSession: true,
               remainingSec: t.restSec,
               totalPhaseSec: t.restSec,
+              phaseEndsAt: now + t.restSec * 1000,
             },
           });
           return;
@@ -3834,6 +3873,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               currentRound: t.currentRound + 1,
               remainingSec: t.workSec,
               totalPhaseSec: t.workSec,
+              phaseEndsAt: t.workSec > 0 ? now + t.workSec * 1000 : null,
             },
           });
           return;
@@ -3844,6 +3884,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             isRunning: false,
             hasStartedSession: false,
             remainingSec: 0,
+            phaseEndsAt: null,
           },
         });
       },
@@ -3863,9 +3904,21 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
 
       toggleTimerRunning: () => {
         const t = get().timer;
+        const now = Date.now();
         if (t.isRunning) {
-          // Pausing mid-session: preserve current phase, remainingSec & isFocusMode
-          set({ timer: { ...t, isRunning: false } });
+          // Pausing mid-session: freeze exact wall-clock remainingSec & clear phaseEndsAt
+          const frozenRem =
+            t.phaseEndsAt !== null
+              ? Math.max(0, Math.ceil((t.phaseEndsAt - now) / 1000))
+              : t.remainingSec;
+          set({
+            timer: {
+              ...t,
+              isRunning: false,
+              remainingSec: frozenRem,
+              phaseEndsAt: null,
+            },
+          });
           return;
         }
 
@@ -3899,6 +3952,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
                 currentRound: t.mode === 'circuit' ? 1 : t.currentRound,
                 remainingSec: prepSec,
                 totalPhaseSec: prepSec,
+                phaseEndsAt: now + prepSec * 1000,
               },
             });
             return;
@@ -3917,18 +3971,22 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               currentRound: t.mode === 'circuit' ? 1 : t.currentRound,
               remainingSec: baseSec,
               totalPhaseSec: baseSec,
+              phaseEndsAt: baseSec > 0 ? now + baseSec * 1000 : null,
             },
           });
           return;
         }
 
-        // Resuming from Pause: skip prep and continue immediately
+        // Resuming from Pause: skip prep and re-anchor wall-clock phaseEndsAt
+        const resumeSec = Math.max(1, t.remainingSec);
         set({
           timer: {
             ...t,
             isRunning: true,
             isFocusMode: true,
             isExpanded: false,
+            remainingSec: resumeSec,
+            phaseEndsAt: now + resumeSec * 1000,
           },
         });
       },
@@ -3954,6 +4012,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               postPrepSec: baseSec,
               remainingSec: baseSec,
               totalPhaseSec: baseSec,
+              phaseEndsAt: null,
             },
           });
         } else {
@@ -3969,6 +4028,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               currentRound: 1,
               remainingSec: t.workSec,
               totalPhaseSec: t.workSec,
+              phaseEndsAt: null,
             },
           });
         }
@@ -3988,27 +4048,106 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         });
       },
 
-      closeTimer: () => {
+      setAutoRestSessionOverride: (override) => {
+        set({ autoRestSessionOverride: override });
+      },
+
+      syncTimerActiveExercises: (exerciseNames, rotateExercisesPerRound) => {
+        const t = get().timer;
         set({
           timer: {
-            ...get().timer,
-            isOpen: false,
-            isRunning: false,
-            isFocusMode: false,
+            ...t,
+            activeExerciseNames: exerciseNames,
+            ...(rotateExercisesPerRound !== undefined ? { rotateExercisesPerRound } : {}),
           },
         });
       },
 
-      tickTimer: () => {
+      stepTimerBackward: () => {
         const t = get().timer;
-        if (!t.isRunning) return { phaseChanged: false, finished: false };
+        const now = Date.now();
+        const liveRem =
+          t.isRunning && t.phaseEndsAt !== null
+            ? Math.max(0, Math.ceil((t.phaseEndsAt - now) / 1000))
+            : t.remainingSec;
+        const elapsedSec = Math.max(0, t.totalPhaseSec - liveRem);
 
-        if (t.remainingSec > 1) {
-          set({ timer: { ...t, remainingSec: t.remainingSec - 1 } });
-          return { phaseChanged: false, finished: false };
+        // If > 3s elapsed (or not in circuit work/rest), restart the current interval
+        if (elapsedSec > 3 || t.mode !== 'circuit' || t.phase === 'prep') {
+          const nextSec = t.totalPhaseSec > 0 ? t.totalPhaseSec : t.workSec || 60;
+          set({
+            timer: {
+              ...t,
+              remainingSec: nextSec,
+              totalPhaseSec: nextSec,
+              phaseEndsAt: t.isRunning ? now + nextSec * 1000 : null,
+            },
+          });
+          return { phaseChanged: false, restartedCurrent: true };
         }
 
-        // Prep countdown reached 0 -> transition into Round 1 / Countdown target phase
+        // <= 3s elapsed in circuit mode: step back to previous interval / round
+        if (t.phase === 'rest') {
+          const nextSec = Math.max(0, t.workSec);
+          set({
+            timer: {
+              ...t,
+              phase: 'work',
+              remainingSec: nextSec,
+              totalPhaseSec: nextSec,
+              isRunning: nextSec > 0 ? t.isRunning : false,
+              phaseEndsAt: t.isRunning && nextSec > 0 ? now + nextSec * 1000 : null,
+            },
+          });
+          return { phaseChanged: true, restartedCurrent: false };
+        }
+
+        if (t.phase === 'work' && t.currentRound > 1) {
+          const prevRound = t.currentRound - 1;
+          if (t.restSec > 0) {
+            set({
+              timer: {
+                ...t,
+                phase: 'rest',
+                currentRound: prevRound,
+                remainingSec: t.restSec,
+                totalPhaseSec: t.restSec,
+                phaseEndsAt: t.isRunning ? now + t.restSec * 1000 : null,
+              },
+            });
+            return { phaseChanged: true, restartedCurrent: false };
+          }
+          const nextSec = Math.max(0, t.workSec);
+          set({
+            timer: {
+              ...t,
+              phase: 'work',
+              currentRound: prevRound,
+              remainingSec: nextSec,
+              totalPhaseSec: nextSec,
+              phaseEndsAt: t.isRunning && nextSec > 0 ? now + nextSec * 1000 : null,
+            },
+          });
+          return { phaseChanged: true, restartedCurrent: false };
+        }
+
+        // Round 1 Work with <= 3s elapsed: restart Round 1
+        const nextSec = Math.max(0, t.workSec);
+        set({
+          timer: {
+            ...t,
+            remainingSec: nextSec,
+            totalPhaseSec: nextSec,
+            phaseEndsAt: t.isRunning && nextSec > 0 ? now + nextSec * 1000 : null,
+          },
+        });
+        return { phaseChanged: false, restartedCurrent: true };
+      },
+
+      skipTimerForward: () => {
+        const t = get().timer;
+        const now = Date.now();
+
         if (t.phase === 'prep') {
           const nextPhase: 'work' | 'rest' =
             t.postPrepPhase || (t.mode === 'circuit' ? 'work' : t.isWorkCountdown ? 'work' : 'rest');
@@ -4018,19 +4157,20 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               : t.mode === 'circuit'
               ? t.workSec
               : t.totalPhaseSec;
+          const running = t.isRunning && nextSec > 0;
           set({
             timer: {
               ...t,
               phase: nextPhase,
               remainingSec: nextSec,
               totalPhaseSec: nextSec,
-              isRunning: nextSec > 0,
+              isRunning: running,
+              phaseEndsAt: running ? now + nextSec * 1000 : null,
             },
           });
           return { phaseChanged: true, finished: false, nextPhase };
         }
 
-        // Remaining reached 0
         if (t.mode === 'rest') {
           set({
             timer: {
@@ -4038,12 +4178,13 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               remainingSec: 0,
               isRunning: false,
               hasStartedSession: false,
+              phaseEndsAt: null,
             },
           });
           return { phaseChanged: true, finished: true };
         }
 
-        // Circuit mode transitions
+        // Circuit skip forward
         if (t.phase === 'work') {
           if (t.restSec > 0 && t.currentRound <= t.totalRounds) {
             set({
@@ -4052,12 +4193,13 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
                 phase: 'rest',
                 remainingSec: t.restSec,
                 totalPhaseSec: t.restSec,
+                phaseEndsAt: t.isRunning ? now + t.restSec * 1000 : null,
               },
             });
             return { phaseChanged: true, finished: false, nextPhase: 'rest' };
           }
-          // 0s rest (EMOM / continuous circuit)
           if (t.currentRound < t.totalRounds) {
+            const running = t.isRunning && t.workSec > 0;
             set({
               timer: {
                 ...t,
@@ -4065,31 +4207,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
                 currentRound: t.currentRound + 1,
                 remainingSec: t.workSec,
                 totalPhaseSec: t.workSec,
-              },
-            });
-            return { phaseChanged: true, finished: false, nextPhase: 'work' };
-          }
-          // Completed all rounds
-          set({
-            timer: {
-              ...t,
-              remainingSec: 0,
-              isRunning: false,
-              hasStartedSession: false,
-            },
-          });
-          return { phaseChanged: true, finished: true };
-        } else {
-          // Finished rest phase -> advance round
-          if (t.currentRound < t.totalRounds) {
-            set({
-              timer: {
-                ...t,
-                phase: 'work',
-                isRunning: t.workSec > 0,
-                currentRound: t.currentRound + 1,
-                remainingSec: t.workSec,
-                totalPhaseSec: t.workSec,
+                isRunning: running,
+                phaseEndsAt: running ? now + t.workSec * 1000 : null,
               },
             });
             return { phaseChanged: true, finished: false, nextPhase: 'work' };
@@ -4100,10 +4219,188 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               remainingSec: 0,
               isRunning: false,
               hasStartedSession: false,
+              phaseEndsAt: null,
             },
           });
           return { phaseChanged: true, finished: true };
         }
+
+        // Currently in rest -> advance to next round's work or finish
+        if (t.currentRound < t.totalRounds) {
+          const running = t.isRunning && t.workSec > 0;
+          set({
+            timer: {
+              ...t,
+              phase: 'work',
+              currentRound: t.currentRound + 1,
+              remainingSec: t.workSec,
+              totalPhaseSec: t.workSec,
+              isRunning: running,
+              phaseEndsAt: running ? now + t.workSec * 1000 : null,
+            },
+          });
+          return { phaseChanged: true, finished: false, nextPhase: 'work' };
+        }
+        set({
+          timer: {
+            ...t,
+            remainingSec: 0,
+            isRunning: false,
+            hasStartedSession: false,
+            phaseEndsAt: null,
+          },
+        });
+        return { phaseChanged: true, finished: true };
+      },
+
+      closeTimer: () => {
+        set({
+          timer: {
+            ...get().timer,
+            isOpen: false,
+            isRunning: false,
+            isFocusMode: false,
+            phaseEndsAt: null,
+          },
+        });
+      },
+
+      tickTimer: (nowMs) => {
+        const t = get().timer;
+        if (!t.isRunning) return { phaseChanged: false, finished: false };
+
+        const now = nowMs ?? Date.now();
+        const endsAt = t.phaseEndsAt ?? now + Math.max(0, t.remainingSec) * 1000;
+
+        // Still inside the current interval
+        if (now < endsAt) {
+          const nextRemaining = Math.max(0, Math.ceil((endsAt - now) / 1000));
+          if (nextRemaining !== t.remainingSec || t.phaseEndsAt !== endsAt) {
+            set({
+              timer: {
+                ...t,
+                remainingSec: nextRemaining,
+                phaseEndsAt: endsAt,
+              },
+            });
+          }
+          return { phaseChanged: false, finished: false };
+        }
+
+        // Wall-clock catch-up loop: advance through 1 or more elapsed phases (handles locked/backgrounded phone)
+        let curr: LiveTimerState = { ...t, phaseEndsAt: endsAt };
+        let lastFinished = false;
+        let lastNextPhase: 'prep' | 'work' | 'rest' | undefined;
+        let guard = 0;
+
+        while (curr.isRunning && curr.phaseEndsAt !== null && now >= curr.phaseEndsAt && guard < 200) {
+          guard += 1;
+          const boundaryMs = curr.phaseEndsAt;
+
+          if (curr.phase === 'prep') {
+            const nextPhase: 'work' | 'rest' =
+              curr.postPrepPhase ||
+              (curr.mode === 'circuit' ? 'work' : curr.isWorkCountdown ? 'work' : 'rest');
+            const nextSec =
+              curr.postPrepSec && curr.postPrepSec > 0
+                ? curr.postPrepSec
+                : curr.mode === 'circuit'
+                ? curr.workSec
+                : curr.totalPhaseSec;
+            curr = {
+              ...curr,
+              phase: nextPhase,
+              remainingSec: nextSec,
+              totalPhaseSec: nextSec,
+              isRunning: nextSec > 0,
+              phaseEndsAt: nextSec > 0 ? boundaryMs + nextSec * 1000 : null,
+            };
+            lastNextPhase = nextPhase;
+            lastFinished = false;
+            continue;
+          }
+
+          if (curr.mode === 'rest') {
+            curr = {
+              ...curr,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+              phaseEndsAt: null,
+            };
+            lastFinished = true;
+            break;
+          }
+
+          // Circuit transitions
+          if (curr.phase === 'work') {
+            if (curr.restSec > 0 && curr.currentRound <= curr.totalRounds) {
+              curr = {
+                ...curr,
+                phase: 'rest',
+                remainingSec: curr.restSec,
+                totalPhaseSec: curr.restSec,
+                phaseEndsAt: boundaryMs + curr.restSec * 1000,
+              };
+              lastNextPhase = 'rest';
+              lastFinished = false;
+              continue;
+            }
+            if (curr.currentRound < curr.totalRounds) {
+              curr = {
+                ...curr,
+                phase: 'work',
+                currentRound: curr.currentRound + 1,
+                remainingSec: curr.workSec,
+                totalPhaseSec: curr.workSec,
+                isRunning: curr.workSec > 0,
+                phaseEndsAt: curr.workSec > 0 ? boundaryMs + curr.workSec * 1000 : null,
+              };
+              lastNextPhase = 'work';
+              lastFinished = false;
+              continue;
+            }
+            curr = {
+              ...curr,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+              phaseEndsAt: null,
+            };
+            lastFinished = true;
+            break;
+          } else {
+            if (curr.currentRound < curr.totalRounds) {
+              curr = {
+                ...curr,
+                phase: 'work',
+                currentRound: curr.currentRound + 1,
+                remainingSec: curr.workSec,
+                totalPhaseSec: curr.workSec,
+                isRunning: curr.workSec > 0,
+                phaseEndsAt: curr.workSec > 0 ? boundaryMs + curr.workSec * 1000 : null,
+              };
+              lastNextPhase = 'work';
+              lastFinished = false;
+              continue;
+            }
+            curr = {
+              ...curr,
+              remainingSec: 0,
+              isRunning: false,
+              hasStartedSession: false,
+              phaseEndsAt: null,
+            };
+            lastFinished = true;
+            break;
+          }
+        }
+
+        if (curr.isRunning && curr.phaseEndsAt !== null) {
+          curr.remainingSec = Math.max(0, Math.ceil((curr.phaseEndsAt - now) / 1000));
+        }
+        set({ timer: curr });
+        return { phaseChanged: true, finished: lastFinished, nextPhase: lastNextPhase };
       },
 
       startSessionStopwatch: () => {
@@ -4197,12 +4494,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           presets: state.presets,
           excludedFromTasksIds: state.excludedFromTasksIds,
           hasCompletedLogFor: (date, item) =>
-            get().logs.some(
-              (l) =>
-                l.status === 'completed' &&
-                (l.scheduleItemUuid === item.scheduleItemUuid ||
-                  (l.date === date && l.presetUuid === item.presetUuid))
-            ),
+            hasCompletedLogForScheduleItem(get().logs, date, item),
         });
         if (res.ok) {
           const dismissedSet = new Set(get().dismissedTaskCompletionIds);
@@ -4236,12 +4528,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
           dismissedTaskCompletionIds: state.dismissedTaskCompletionIds,
           isScheduleAuthoritative: state.hasCompletedCloudBootstrap || !state.authUser,
           hasCompletedLogFor: (date, item) =>
-            get().logs.some(
-              (l) =>
-                l.status === 'completed' &&
-                (l.scheduleItemUuid === item.scheduleItemUuid ||
-                  (l.date === date && l.presetUuid === item.presetUuid))
-            ),
+            hasCompletedLogForScheduleItem(get().logs, date, item),
         });
 
         const nowIso = new Date().toISOString();
