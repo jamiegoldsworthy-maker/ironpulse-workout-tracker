@@ -1,7 +1,7 @@
 import React from 'react';
-import { X, History, Award, Dumbbell, Timer, Flame } from 'lucide-react';
+import { History, Award, Dumbbell, Timer, Flame } from 'lucide-react';
 import { useWorkoutStore } from '../store/useWorkoutStore';
-import { ModalPortal } from './ModalPortal';
+import { Sheet, SheetHeader } from './Sheet';
 import {
   formatLoadBadge,
   formatPace,
@@ -29,33 +29,18 @@ export const ExerciseHistoryModal: React.FC<ExerciseHistoryModalProps> = ({
   const entries = getExerciseHistory(exerciseUuid, 10);
 
   return (
-    <ModalPortal open={Boolean(exerciseUuid)} onClose={onClose} sheetOnMobile>
-      <div className="w-full max-w-lg bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[85vh] flex flex-col">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-2xl bg-orange-500/10 text-orange-600 dark:text-orange-400 flex items-center justify-center shrink-0">
-              <History className="w-5 h-5" />
-            </div>
-            <div className="min-w-0">
-              <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100 truncate">
-                {exerciseName}
-              </h3>
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Last {entries.length} Completed Sessions
-              </p>
-            </div>
+    <Sheet open={Boolean(exerciseUuid)} onClose={onClose} maxWidthClass="max-w-lg" maxHeightClass="max-h-[85vh]">
+      <SheetHeader
+        title={exerciseName}
+        subtitle={<span className="tabular-nums">Last {entries.length} Completed Sessions</span>}
+        icon={
+          <div className="w-9 h-9 rounded-2xl bg-orange-500/10 text-orange-600 dark:text-orange-400 flex items-center justify-center">
+            <History className="w-5 h-5" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            data-tooltip="Close history"
-            title="Close history"
-            className="p-2 rounded-xl text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
+        }
+        onClose={onClose}
+        closeLabel="Close history"
+      />
 
         {/* Body */}
         <div className="p-4 overflow-y-auto space-y-3 flex-1">
@@ -209,7 +194,6 @@ export const ExerciseHistoryModal: React.FC<ExerciseHistoryModalProps> = ({
             })
           )}
         </div>
-      </div>
-    </ModalPortal>
+    </Sheet>
   );
 };

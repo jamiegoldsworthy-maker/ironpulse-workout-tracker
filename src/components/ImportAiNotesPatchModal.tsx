@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ModalPortal } from './ModalPortal';
+import { Sheet, SheetHeader } from './Sheet';
 import {
   AlertTriangle,
   CheckCircle2,
@@ -103,36 +103,18 @@ export const ImportAiNotesPatchModal: React.FC<ImportAiNotesPatchModalProps> = (
   };
 
   return (
-    <ModalPortal
-      open={open}
-      onClose={onClose}
-      backdropClassName="items-center p-4 bg-slate-950/60 backdrop-blur-sm"
-    >
-      <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-500 flex items-center justify-center shrink-0">
-              <Sparkles className="w-4 h-4" />
-            </div>
-            <div>
-              <h3 className="text-sm font-bold text-slate-900 dark:text-white">
-                Import AI Notes Patch
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Safely merge coaching &amp; injury cues without touching workout structure.
-              </p>
-            </div>
+    <Sheet open={open} onClose={onClose} maxWidthClass="max-w-2xl">
+      <SheetHeader
+        title="Import AI Notes Patch"
+        subtitle="Safely merge coaching & injury cues without touching workout structure."
+        icon={
+          <div className="w-8 h-8 rounded-xl bg-orange-500/15 text-orange-500 flex items-center justify-center">
+            <Sparkles className="w-4 h-4" />
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-xl text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors"
-            aria-label="Close"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        }
+        onClose={onClose}
+        closeLabel="Close"
+      />
 
         {/* Body */}
         <div className="p-5 overflow-y-auto space-y-4">
@@ -328,7 +310,6 @@ export const ImportAiNotesPatchModal: React.FC<ImportAiNotesPatchModalProps> = (
             {isApplying ? 'Applying...' : 'Apply Notes Patch'}
           </button>
         </div>
-      </div>
-    </ModalPortal>
+    </Sheet>
   );
 };

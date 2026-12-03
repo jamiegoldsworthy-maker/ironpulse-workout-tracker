@@ -192,6 +192,31 @@ export default defineConfig(() => {
       ironPulsePwaPlugin({ registerType: 'autoUpdate', version: shortVersion }),
     ],
     base: '/ironpulse-workout-tracker/',
+    build: {
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            if (!id.includes('node_modules')) return undefined;
+            if (id.includes('node_modules/@firebase/firestore') || id.includes('node_modules/firebase/firestore')) {
+              return 'vendor-firestore';
+            }
+            if (id.includes('node_modules/firebase') || id.includes('node_modules/@firebase')) {
+              return 'vendor-firebase-core';
+            }
+            if (id.includes('node_modules/d3-') || id.includes('node_modules/victory-vendor')) {
+              return 'vendor-d3';
+            }
+            if (id.includes('node_modules/recharts')) {
+              return 'vendor-recharts';
+            }
+            if (id.includes('node_modules/lucide-react')) {
+              return 'vendor-icons';
+            }
+            return undefined;
+          },
+        },
+      },
+    },
     define: {
       __APP_VERSION__: JSON.stringify(shortVersion),
       __APP_BUILD__: JSON.stringify(getGitBuildLabel()),

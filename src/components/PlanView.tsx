@@ -32,6 +32,8 @@ import {
 import { ImportAiNotesPatchModal } from './ImportAiNotesPatchModal';
 import { ModalPortal } from './ModalPortal';
 import { StatusSelectorModal } from './StatusSelectorModal';
+import { StatusPill } from './StatusPill';
+import { STORAGE_KEYS } from '../utils/storageKeys';
 import { ContextBlockModal } from './ContextBlockModal';
 import { buildAiCoachExportPayload } from '../utils/aiCoachPatch';
 import { useWorkoutStore } from '../store/useWorkoutStore';
@@ -63,7 +65,7 @@ import { useIsMobileView } from '../utils/useIsMobileView';
 const DAY_NAMES = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const SHORT_DAYS_MON_FIRST = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
 const SLOT_ROLES = ['Primary', 'Secondary', 'Core', 'Mobility', 'Finisher', 'Conditioning'];
-const AUTOFILL_DATES_STORAGE_KEY = 'ironpulse_program_autofill_dates';
+const AUTOFILL_DATES_STORAGE_KEY = STORAGE_KEYS.PROGRAM_AUTOFILL_DATES;
 
 function readSavedProgramAutofillDates(
   programUuid: string
@@ -1021,8 +1023,10 @@ export const PlanView: React.FC = () => {
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
+                                <StatusPill
+                                  status={itemStatus}
+                                  size="xs"
+                                  label={formatScheduleStatusLabel(itemStatus)}
                                   title="Tap to change workout status"
                                   onClick={() =>
                                     setStatusPickerTarget({
@@ -1032,19 +1036,7 @@ export const PlanView: React.FC = () => {
                                       currentStatus: itemStatus,
                                     })
                                   }
-                                  className={`tactile-pill text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 cursor-pointer hover:brightness-105 transition-all ${statusMeta.badgeClass}`}
-                                >
-                                  {itemStatus === 'completed' ? (
-                                    <CheckCircle2 className="w-3 h-3" />
-                                  ) : itemStatus === 'in_progress' ? (
-                                    <Flame className="w-3 h-3" />
-                                  ) : itemStatus === 'skipped' ? (
-                                    <XCircle className="w-3 h-3" />
-                                  ) : (
-                                    <Clock className="w-3 h-3" />
-                                  )}
-                                  {formatScheduleStatusLabel(itemStatus)}
-                                </button>
+                                />
 
                                 {isEditingThisDay && (
                                   <>
@@ -1573,8 +1565,10 @@ export const PlanView: React.FC = () => {
                           <span className="px-2 py-0.5 rounded-md text-[10px] font-bold uppercase bg-orange-500/15 text-orange-600 dark:text-orange-400">
                             {item.slotRole}
                           </span>
-                          <button
-                            type="button"
+                          <StatusPill
+                            status={itemStatus}
+                            size="xs"
+                            label={formatScheduleStatusLabel(itemStatus)}
                             title="Tap to change workout status"
                             onClick={() =>
                               setStatusPickerTarget({
@@ -1584,19 +1578,7 @@ export const PlanView: React.FC = () => {
                                 currentStatus: itemStatus,
                               })
                             }
-                            className={`tactile-pill text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1 cursor-pointer hover:brightness-105 transition-all ${statusMeta.badgeClass}`}
-                          >
-                            {itemStatus === 'completed' ? (
-                              <CheckCircle2 className="w-3 h-3" />
-                            ) : itemStatus === 'in_progress' ? (
-                              <Flame className="w-3 h-3" />
-                            ) : itemStatus === 'skipped' ? (
-                              <XCircle className="w-3 h-3" />
-                            ) : (
-                              <Clock className="w-3 h-3" />
-                            )}
-                            {formatScheduleStatusLabel(itemStatus)}
-                          </button>
+                          />
                         </div>
 
                         <div className="flex items-center gap-1">

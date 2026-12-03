@@ -76,6 +76,9 @@ import {
 import { ExerciseHistoryModal } from './ExerciseHistoryModal';
 import { ModalPortal } from './ModalPortal';
 import { StatusSelectorModal } from './StatusSelectorModal';
+import { StatusPill } from './StatusPill';
+import { LogTopBar } from './log/LogTopBar';
+import { AmrapPanel } from './log/AmrapPanel';
 import { ContextBlockModal } from './ContextBlockModal';
 import { BiteSizeDrawerModal } from './BiteSizeDrawerModal';
 import { filterNoteForWeek } from '../utils/aiCoachPatch';
@@ -481,15 +484,13 @@ export const LogView: React.FC = () => {
           type="button"
           data-tooltip="Exercise options (Swap, Reorder, Remove)"
           title="Exercise options"
+          aria-label={`Exercise options for ${draft.exercises[exIdx]?.exerciseName || 'exercise'}`}
+          aria-expanded={isOpen}
           onClick={(e) => {
             e.stopPropagation();
             setOpenExerciseMenuKey(isOpen ? null : exKey);
           }}
-          className={`${
-            isCompactRow
-              ? 'p-1 rounded-lg'
-              : 'p-1.5 rounded-xl'
-          } bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-orange-500 transition-colors`}
+          className="min-w-9 min-h-9 rounded-xl flex items-center justify-center bg-white dark:bg-slate-800 border border-slate-200/80 dark:border-slate-700 text-slate-500 hover:text-orange-500 transition-colors shrink-0"
         >
           <MoreHorizontal className={isCompactRow ? 'w-3.5 h-3.5' : 'w-4 h-4'} />
         </button>
@@ -941,288 +942,59 @@ export const LogView: React.FC = () => {
         data-no-swipe="true"
         onTouchStart={handleDateBarTouchStart}
         onTouchEnd={handleDateBarTouchEnd}
-        className="bg-white dark:bg-slate-900 rounded-3xl p-3 sm:px-4 sm:py-3 border border-slate-200/70 dark:border-slate-800/80"
       >
-        <div className="w-full flex flex-wrap items-center gap-2">
-          {/* Control Row: Left = Date Switcher, Right = Compact Icon-Only Actions */}
-          <div className="w-full flex items-center justify-between gap-2 min-w-0">
-           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <button
-              type="button"
-              onClick={() => setActiveDate(shiftIsoDate(activeDate, -1))}
-              data-tooltip="Previous Day"
-              title="Previous Day"
-              aria-label="Previous Day"
-              className="p-2 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors shrink-0"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-
-            <label
-              title="Click to pick another date"
-              className="relative flex-1 min-w-0 flex items-center gap-1.5 px-2.5 h-9 rounded-2xl bg-slate-100/80 hover:bg-slate-200/70 dark:bg-slate-800 dark:hover:bg-slate-700 cursor-pointer transition-colors"
-            >
-              <Calendar className="w-4 h-4 text-orange-500 shrink-0" />
-              {isToday ? (
-                <span className="px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider rounded-md bg-orange-500 text-white shrink-0">
-                  Today
-                </span>
-              ) : (
-                <span className="text-xs font-display font-bold text-slate-900 dark:text-slate-100 truncate">
-                  {formatReadableDate(activeDate)}
-                </span>
-              )}
-              <input
-                type="date"
-                value={activeDate}
-                onChange={(e) => e.target.value && setActiveDate(e.target.value)}
-                className="sr-only"
-              />
-            </label>
-
-            <button
-              type="button"
-              onClick={() => setActiveDate(shiftIsoDate(activeDate, 1))}
-              data-tooltip="Next Day"
-              title="Next Day"
-              aria-label="Next Day"
-              className="p-2 rounded-2xl bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 transition-colors shrink-0"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-
-            {!isToday && (
-              <button
-                type="button"
-                data-tooltip="Jump back to Today"
-                title="Jump back to Today"
-                aria-label="Jump back to Today"
-                onClick={() => setActiveDate(todayIso)}
-                className="px-2 h-9 rounded-xl text-[11px] font-bold text-orange-600 dark:text-orange-400 bg-orange-500/10 hover:bg-orange-500/20 transition-colors shrink-0"
-              >
-                Today
-              </button>
-            )}
-           </div>
-
-           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Compact Google Tasks Sync Icon Button (status dot / queue badge) */}
-            {(() => {
-              const isBusy = isSyncingTasks || googleSyncStatus === 'syncing';
-              const needsReauth = googleSyncStatus === 'needs_reauth';
-              const hasQueued = pendingGoogleTasksCount > 0;
-              const isSyncedClean =
-                !needsReauth &&
-                !hasQueued &&
-                (googleSyncStatus === 'synced' || lastTasksSync?.status === 'success');
-
-              const handleLogTasksSync = async () => {
-                setIsSyncingTasks(true);
-                const res = await reconnectAndFlushGoogleTasks();
-                setIsSyncingTasks(false);
-                if (res.ok) {
-                  triggerToast(
-                    `Tasks synced (${res.pushed} pushed, ${res.pulled} completed)`
-                  );
-                } else if (res.error) {
-                  triggerToast(res.error, true);
-                }
-              };
-
-              const tone = needsReauth
-                ? 'bg-rose-500/15 border-rose-500/45 text-rose-600 dark:text-rose-400'
-                : hasQueued
-                ? 'bg-amber-500/15 border-amber-500/40 text-amber-700 dark:text-amber-300'
-                : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200/60 dark:border-slate-700/60 text-slate-600 dark:text-slate-300';
-
-              return (
-                <button
-                  type="button"
-                  disabled={isBusy}
-                  onClick={handleLogTasksSync}
-                  aria-label="Sync Google Tasks"
-                  title={
-                    needsReauth
-                      ? 'Sync Google Tasks — reconnect required'
-                      : hasQueued
-                      ? `Sync Google Tasks — ${pendingGoogleTasksCount} queued`
-                      : 'Sync Google Tasks'
-                  }
-                  className={`relative w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors disabled:opacity-60 ${tone}`}
-                >
-                  <RefreshCw className={`w-4 h-4 ${isBusy ? 'animate-spin' : ''}`} />
-                  {needsReauth ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-rose-500 ring-2 ring-white dark:ring-slate-900"
-                    />
-                  ) : hasQueued ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full bg-amber-500 text-white text-[9px] font-mono font-bold flex items-center justify-center ring-2 ring-white dark:ring-slate-900 tabular-nums"
-                    >
-                      {pendingGoogleTasksCount}
-                    </span>
-                  ) : isSyncedClean ? (
-                    <span
-                      aria-hidden="true"
-                      className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 ring-2 ring-white dark:ring-slate-900"
-                    />
-                  ) : null}
-                </button>
-              );
-            })()}
-
-            {/* Bite-Size Movement Snack (icon-only, warm amber tint) */}
-            <button
-              type="button"
-              onClick={() => setBiteSizeDrawerOpen(true)}
-              data-tooltip="Bite-Size Workouts"
-              title="Bite-Size Workouts"
-              aria-label="Bite-Size Workouts"
-              className="w-9 h-9 rounded-xl bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-amber-700 dark:text-amber-300 flex items-center justify-center shrink-0 transition-colors"
-            >
-              <Zap className="w-4 h-4 fill-current" />
-            </button>
-
-            {/* Edit Day Popover Trigger (icon-only) */}
-            <div className="relative shrink-0">
-              <button
-                type="button"
-                onClick={() => setEditMenuOpen((prev) => !prev)}
-                aria-label="Edit Day"
-                aria-expanded={editMenuOpen}
-                data-tooltip="Edit Day"
-                title="Edit Day"
-                className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 transition-colors ${
-                  editMenuOpen
-                    ? 'bg-orange-500 text-white border-orange-500'
-                    : 'bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border-slate-200/60 dark:border-slate-700/60 text-slate-700 dark:text-slate-200'
-                }`}
-              >
-                <Pencil className="w-4 h-4" />
-              </button>
-
-              <ModalPortal
-                open={editMenuOpen}
-                onClose={() => setEditMenuOpen(false)}
-                sheetOnMobile
-                backdropClassName="items-end sm:items-center p-3 sm:p-4 bg-black/50 backdrop-blur-xs"
-              >
-                <div className="w-full max-w-sm rounded-3xl bg-white dark:bg-slate-900 border border-slate-200/80 dark:border-slate-800 shadow-2xl p-3 space-y-1.5 text-[var(--text-primary)]">
-                  <div className="px-2 pb-1.5 mb-1 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-                    <span className="font-display font-bold text-xs uppercase tracking-wider text-[var(--text-muted)]">
-                      Edit Day — {formatReadableDate(activeDate)}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => setEditMenuOpen(false)}
-                      className="px-2 py-0.5 rounded-lg text-[11px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-500"
-                    >
-                      Close
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditMenuOpen(false);
-                      const preview = getProgramTemplatePreviewForDate(activeDate);
-                      if (!preview) {
-                        triggerToast('No active program template covers this date.');
-                        return;
-                      }
-                      const workoutTitles = preview.items.map(
-                        (ti) =>
-                          presets.find((p) => p.presetUuid === ti.presetUuid)?.title || ti.slotRole
-                      );
-                      setResetTemplateConfirm({
-                        programTitle: preview.program.title,
-                        cycleWeek: preview.cycleWeek,
-                        workoutTitles,
-                      });
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-orange-500/10 hover:text-orange-600 dark:hover:text-orange-400 flex items-center justify-between gap-2 transition-colors"
-                  >
-                    <span className="inline-flex items-center gap-2 min-w-0">
-                      <Sparkles className="w-4 h-4 text-orange-500 shrink-0" />
-                      <span className="truncate">Reset to Program Plan</span>
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditMenuOpen(false);
-                      openSwitchWorkoutPicker();
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 flex items-center gap-2 transition-colors"
-                  >
-                    <RefreshCw className="w-4 h-4 text-orange-500 shrink-0" />
-                    Switch Workout
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditMenuOpen(false);
-                      setPresetPickerModal({
-                        open: true,
-                        mode: draftWorkouts.length > 0 ? 'chain' : 'add',
-                      });
-                    }}
-                    className="w-full px-3 py-2.5 rounded-xl text-left text-xs font-semibold text-orange-600 dark:text-orange-400 hover:bg-orange-500/10 flex items-center gap-2 transition-colors"
-                  >
-                    <Link2 className="w-4 h-4 shrink-0" />
-                    + Add Workout
-                  </button>
-
-                  {/* Quick Add Day Flag Section */}
-                  <div className="pt-2 mt-1 border-t border-slate-100 dark:border-slate-800 space-y-1.5 px-1">
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                      Add Day Flag (e.g. Work Trip)
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {CONTEXT_CATEGORY_LIST.map((cat) => (
-                        <button
-                          key={cat.id}
-                          type="button"
-                          onClick={() => {
-                            setEditMenuOpen(false);
-                            setContextModalState({
-                              open: true,
-                              editingBlock: null,
-                              initialDate: activeDate,
-                              initialCategory: cat.id,
-                            });
-                          }}
-                          className="tactile-pill px-2.5 py-1 rounded-xl text-[11px] font-bold bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-secondary)] hover:border-orange-500/50 hover:text-[var(--text-primary)] inline-flex items-center gap-1 transition-colors"
-                        >
-                          <span>{cat.emoji}</span>
-                          <span>{cat.shortLabel}</span>
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </ModalPortal>
-            </div>
-           </div>
-          </div>
-
-          {/* Compact inline action only when date has zero workouts AND no plan scheduled (own row) */}
-          {draftWorkouts.length === 0 && scheduledForActiveDate.length === 0 && (
-            <div className="w-full flex">
-              <button
-                type="button"
-                onClick={() => setPresetPickerModal({ open: true, mode: 'add' })}
-                className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-semibold inline-flex items-center gap-1 transition-colors shrink-0"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                Add Workout
-              </button>
-            </div>
-          )}
-        </div>
+        <LogTopBar
+          activeDate={activeDate}
+          todayIso={todayIso}
+          isToday={isToday}
+          isCompact={logDensityMode === 'compact'}
+          isSyncingTasks={isSyncingTasks}
+          googleSyncStatus={googleSyncStatus}
+          pendingGoogleTasksCount={pendingGoogleTasksCount}
+          lastTasksSyncStatus={lastTasksSync?.status}
+          editMenuOpen={editMenuOpen}
+          hasAnyWorkoutsOrPlan={draftWorkouts.length > 0 || scheduledForActiveDate.length > 0}
+          hasDraftWorkouts={draftWorkouts.length > 0}
+          onSelectDate={(date) => setActiveDate(date)}
+          onSyncTasks={async () => {
+            setIsSyncingTasks(true);
+            const res = await reconnectAndFlushGoogleTasks();
+            setIsSyncingTasks(false);
+            if (res.ok) {
+              triggerToast(`Tasks synced (${res.pushed} pushed, ${res.pulled} completed)`);
+            } else if (res.error) {
+              triggerToast(res.error, true);
+            }
+          }}
+          onOpenBiteSize={() => setBiteSizeDrawerOpen(true)}
+          onToggleEditMenu={() => setEditMenuOpen((prev) => !prev)}
+          onCloseEditMenu={() => setEditMenuOpen(false)}
+          onResetToProgramPlan={() => {
+            const preview = getProgramTemplatePreviewForDate(activeDate);
+            if (!preview) {
+              triggerToast('No active program template covers this date.');
+              return;
+            }
+            const workoutTitles = preview.items.map(
+              (ti) => presets.find((p) => p.presetUuid === ti.presetUuid)?.title || ti.slotRole
+            );
+            setResetTemplateConfirm({
+              programTitle: preview.program.title,
+              cycleWeek: preview.cycleWeek,
+              workoutTitles,
+            });
+          }}
+          onSwitchWorkout={openSwitchWorkoutPicker}
+          onAddWorkout={(mode) => setPresetPickerModal({ open: true, mode })}
+          onAddDayFlag={(catId) =>
+            setContextModalState({
+              open: true,
+              editingBlock: null,
+              initialDate: activeDate,
+              initialCategory: catId,
+            })
+          }
+        />
       </div>
 
       {/* Active Date Mitigating Factors / Schedule Context Banners */}
@@ -1506,8 +1278,10 @@ export const LogView: React.FC = () => {
                           <span className="font-mono text-[10px] font-medium px-1.5 py-0.5 rounded-md text-slate-400 dark:text-slate-500 tabular-nums">
                             #{draft.displayId.replace(/^ID-/i, '')}
                           </span>
-                          <button
-                            type="button"
+                          <StatusPill
+                            status={draftStatus}
+                            size="xs"
+                            label={formatScheduleStatusLabel(draftStatus)}
                             title="Tap to change workout status"
                             onClick={(e) => {
                               e.stopPropagation();
@@ -1517,19 +1291,7 @@ export const LogView: React.FC = () => {
                                 currentStatus: draftStatus,
                               });
                             }}
-                            className={`tactile-pill inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg transition-colors ${draftStatusMeta.badgeClass}`}
-                          >
-                            {draftStatus === 'completed' ? (
-                              <CheckCircle2 className="w-3 h-3" />
-                            ) : draftStatus === 'in_progress' ? (
-                              <Flame className="w-3 h-3" />
-                            ) : draftStatus === 'skipped' ? (
-                              <XCircle className="w-3 h-3" />
-                            ) : (
-                              <Clock className="w-3 h-3" />
-                            )}
-                            {formatScheduleStatusLabel(draftStatus)}
-                          </button>
+                          />
                         </div>
 
                         <div className="flex items-center gap-1 shrink-0">
@@ -1548,11 +1310,12 @@ export const LogView: React.FC = () => {
                             type="button"
                             data-tooltip="Remove workout from today's session"
                             title="Remove workout from today's session"
+                            aria-label={`Remove ${draft.workoutTitleSnapshot} from today's session`}
                             onClick={(e) => {
                               e.stopPropagation();
                               removeDraftWorkout(draft.logUuid);
                             }}
-                            className="p-1.5 rounded-xl text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
+                            className="min-w-9 min-h-9 rounded-xl flex items-center justify-center text-slate-400 hover:text-rose-600 hover:bg-rose-500/10 transition-colors"
                           >
                             <Trash2 className="w-4 h-4" />
                           </button>
@@ -1612,8 +1375,11 @@ export const LogView: React.FC = () => {
                         <span className="font-mono text-[10px] font-medium px-1.5 py-0.5 rounded-md text-slate-400 dark:text-slate-500 tabular-nums">
                           #{draft.displayId.replace(/^ID-/i, '')}
                         </span>
-                        <button
-                          type="button"
+                        <StatusPill
+                          status={draftStatus}
+                          size="xs"
+                          label={formatScheduleStatusLabel(draftStatus)}
+                          title="Tap to change workout status"
                           onClick={() =>
                             setStatusPickerDraft({
                               logUuid: draft.logUuid,
@@ -1621,20 +1387,7 @@ export const LogView: React.FC = () => {
                               currentStatus: draftStatus,
                             })
                           }
-                          title="Tap to change workout status"
-                          className={`tactile-pill inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-lg transition-colors cursor-pointer ${draftStatusMeta.badgeClass}`}
-                        >
-                          {draftStatus === 'completed' ? (
-                            <CheckCircle2 className="w-3 h-3" />
-                          ) : draftStatus === 'in_progress' ? (
-                            <Flame className="w-3 h-3" />
-                          ) : draftStatus === 'skipped' ? (
-                            <XCircle className="w-3 h-3" />
-                          ) : (
-                            <Clock className="w-3 h-3" />
-                          )}
-                          {formatScheduleStatusLabel(draftStatus)}
-                        </button>
+                        />
                       </div>
 
                       {/* Header Right Actions */}
@@ -1878,11 +1631,6 @@ export const LogView: React.FC = () => {
                         if (isAmrapWorkout) {
                           const currentRounds = Math.max(0, Math.round(Number(draft.amrapRounds) || 0));
                           const currentExtraMap = draft.amrapExtraReps || {};
-                          const liveAmrap = computeAmrapExercises(
-                            draft.exercises,
-                            currentRounds,
-                            currentExtraMap
-                          );
 
                           const updateAmrapScore = (
                             nextRounds: number,
@@ -1909,155 +1657,25 @@ export const LogView: React.FC = () => {
                           };
 
                           return (
-                            <div className="p-4 rounded-2xl bg-[var(--bg-inset)] border border-violet-500/35 space-y-3.5">
-                              {/* Top Bar: AMRAP Badge + Countdown Timer Start */}
-                              <div className="flex flex-wrap items-center justify-between gap-2">
-                                <div className="flex items-center gap-2 min-w-0">
-                                  <span className="px-2 py-0.5 rounded-lg bg-violet-600 text-white text-[10px] font-bold uppercase tracking-wider shrink-0">
-                                    AMRAP
-                                  </span>
-                                  <span className="text-xs font-bold text-[var(--text-primary)]">
-                                    {amrapTimeCapMin}m Time Cap
-                                  </span>
-                                  {amrapScoreBadge && (
-                                    <span className="px-2 py-0.5 rounded-lg bg-violet-500/15 text-violet-700 dark:text-violet-300 text-[11px] font-mono font-bold tabular-nums">
-                                      {amrapScoreBadge}
-                                    </span>
-                                  )}
-                                </div>
-
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    startRestTimer(amrapTimeCapMin * 60, {
-                                      isWorkCountdown: true,
-                                      sessionLabel: `${amrapTimeCapMin}m AMRAP · ${draft.workoutTitleSnapshot}`,
-                                      activeExerciseNames: draft.exercises
-                                        .map((e) => e.exerciseName)
-                                        .filter(Boolean),
-                                    });
-                                    triggerToast(`Started ${amrapTimeCapMin}:00 AMRAP countdown!`);
-                                  }}
-                                  className="px-3.5 py-1.5 rounded-xl bg-violet-600 hover:bg-violet-700 text-white text-xs font-bold inline-flex items-center gap-1.5 shadow-sm transition-colors shrink-0"
-                                >
-                                  <Timer className="w-3.5 h-3.5" />
-                                  Start {amrapTimeCapMin}:00 Cap
-                                </button>
-                              </div>
-
-                              {/* Large Thumb-Friendly +1 Round Counter */}
-                              <div className="flex items-center gap-2.5">
-                                <button
-                                  type="button"
-                                  aria-label="Subtract 1 round"
-                                  disabled={currentRounds === 0}
-                                  onClick={() =>
-                                    updateAmrapScore(currentRounds - 1, currentExtraMap)
-                                  }
-                                  className="h-14 w-14 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-card)] hover:border-rose-400 disabled:opacity-35 flex items-center justify-center text-[var(--text-primary)] font-bold text-lg shrink-0 transition-colors"
-                                >
-                                  <Minus className="w-5 h-5" />
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    updateAmrapScore(currentRounds + 1, currentExtraMap)
-                                  }
-                                  className="tactile-pill flex-1 h-14 px-4 rounded-2xl bg-orange-500 hover:bg-orange-600 active:scale-[0.99] text-white font-display font-extrabold text-base flex items-center justify-between gap-3 shadow-md shadow-orange-500/25 transition-all"
-                                >
-                                  <span className="inline-flex items-center gap-2">
-                                    <Plus className="w-5 h-5" />
-                                    <span>+1 Round</span>
-                                  </span>
-                                  <span className="px-3 py-1 rounded-xl bg-black/20 font-mono text-lg tabular-nums">
-                                    {currentRounds} Rds
-                                  </span>
-                                </button>
-                              </div>
-
-                              {/* Extra Reps (Partial Round) */}
-                              {draft.exercises.length > 0 && (
-                                <div className="space-y-1.5 pt-2 border-t border-[var(--border-subtle)]">
-                                  <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[var(--text-muted)]">
-                                    <span>Extra Reps (Partial Round)</span>
-                                    <span className="font-mono tabular-nums text-violet-600 dark:text-violet-300">
-                                      +{liveAmrap.totalExtraReps} extra ·{' '}
-                                      {liveAmrap.totalSessionVolumeKg.toLocaleString()} kg
-                                    </span>
-                                  </div>
-                                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                                    {draft.exercises.map((ex, idx) => {
-                                      const extraVal = Number(
-                                        currentExtraMap[ex.exerciseUuid] ?? 0
-                                      );
-                                      const perRnd =
-                                        ex.repsPerRound ||
-                                        parseInt(
-                                          String(ex.targetRepsLabel || '').replace(/[^0-9]/g, ''),
-                                          10
-                                        ) ||
-                                        1;
-                                      const computedEx = liveAmrap.exercises[idx];
-                                      return (
-                                        <div
-                                          key={`${ex.exerciseUuid}-${idx}`}
-                                          className="px-2.5 py-2 rounded-xl bg-[var(--bg-card)] border border-[var(--border-subtle)] flex items-center justify-between gap-2"
-                                        >
-                                          <div className="min-w-0 flex-1">
-                                            <div className="text-xs font-bold text-[var(--text-primary)] truncate">
-                                              {ex.exerciseName}
-                                            </div>
-                                            <div className="text-[10px] font-mono text-[var(--text-muted)] tabular-nums">
-                                              {perRnd}/rd → Total:{' '}
-                                              <strong className="text-orange-500">
-                                                {computedEx?.totalReps ?? 0}
-                                              </strong>
-                                              {computedEx && computedEx.totalLoadKg > 0
-                                                ? ` (${computedEx.totalLoadKg.toLocaleString()} kg)`
-                                                : ''}
-                                            </div>
-                                          </div>
-                                          <div className="flex items-center gap-1 shrink-0">
-                                            <input
-                                              type="number"
-                                              inputMode="numeric"
-                                              min={0}
-                                              value={extraVal === 0 ? '' : extraVal}
-                                              placeholder="0"
-                                              aria-label={`Extra reps for ${ex.exerciseName}`}
-                                              onChange={(e) => {
-                                                const parsed = Math.max(
-                                                  0,
-                                                  parseInt(e.target.value, 10) || 0
-                                                );
-                                                updateAmrapScore(currentRounds, {
-                                                  ...currentExtraMap,
-                                                  [ex.exerciseUuid]: parsed,
-                                                });
-                                              }}
-                                              className="w-14 h-8 px-2 text-center font-mono text-xs font-bold rounded-lg bg-[var(--bg-input)] border border-[var(--border-subtle)] focus:outline-none focus:border-orange-500 tabular-nums"
-                                            />
-                                            <button
-                                              type="button"
-                                              onClick={() =>
-                                                updateAmrapScore(currentRounds, {
-                                                  ...currentExtraMap,
-                                                  [ex.exerciseUuid]: extraVal + 1,
-                                                })
-                                              }
-                                              className="h-8 px-2 rounded-lg bg-slate-200/70 dark:bg-slate-700 text-[11px] font-bold hover:bg-orange-500 hover:text-white transition-colors"
-                                            >
-                                              +1
-                                            </button>
-                                          </div>
-                                        </div>
-                                      );
-                                    })}
-                                  </div>
-                                </div>
-                              )}
-                            </div>
+                            <AmrapPanel
+                              workoutTitle={draft.workoutTitleSnapshot}
+                              amrapTimeCapMin={amrapTimeCapMin}
+                              amrapScoreBadge={amrapScoreBadge}
+                              currentRounds={currentRounds}
+                              currentExtraMap={currentExtraMap}
+                              exercises={draft.exercises}
+                              onUpdateScore={updateAmrapScore}
+                              onStartCountdown={() => {
+                                startRestTimer(amrapTimeCapMin * 60, {
+                                  isWorkCountdown: true,
+                                  sessionLabel: `${amrapTimeCapMin}m AMRAP · ${draft.workoutTitleSnapshot}`,
+                                  activeExerciseNames: draft.exercises
+                                    .map((e) => e.exerciseName)
+                                    .filter(Boolean),
+                                });
+                                triggerToast(`Started ${amrapTimeCapMin}:00 AMRAP countdown!`);
+                              }}
+                            />
                           );
                         }
 
@@ -2946,7 +2564,7 @@ export const LogView: React.FC = () => {
                                               return { ...curr, exercises: next };
                                             });
                                           }}
-                                          className="w-11 h-8 text-xs font-mono font-bold text-center rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
+                                          className="w-12 min-h-9 text-xs font-mono font-bold tabular-nums text-center rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700"
                                         />
                                         <span className="text-[11px] font-mono text-slate-500 tabular-nums">
                                           = {ex.totalReps}r
@@ -3027,7 +2645,7 @@ export const LogView: React.FC = () => {
                                           onChange={(e) =>
                                             handleSetRepChange(draft, exIdx, sIdx, e.target.value)
                                           }
-                                          className={`w-10 h-8 rounded-xl text-center font-mono text-xs font-bold tabular-nums border transition-all focus:outline-none focus:ring-2 focus:ring-orange-500 ${
+                                          className={`min-w-10 min-h-9 w-11 rounded-xl text-center font-mono text-xs font-bold tabular-nums border transition-all focus:outline-none focus:ring-2 focus:ring-orange-500 ${
                                             setObj.reps > 0
                                               ? 'bg-[rgba(79,122,108,0.14)] border-[var(--accent-sage)] text-[var(--text-primary)]'
                                               : 'bg-[var(--bg-input)] border-dashed border-[var(--border-subtle)] text-[var(--text-primary)] placeholder:text-[var(--text-muted)]'
@@ -3045,8 +2663,9 @@ export const LogView: React.FC = () => {
                                           ghostEx?.sets?.[0]?.reps || 0
                                         )
                                       }
+                                      aria-label={`Add set for ${ex.exerciseName}`}
                                       title="Add Set"
-                                      className="w-8 h-8 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-orange-500 hover:text-orange-500 flex items-center justify-center text-[var(--text-muted)]"
+                                      className="min-w-9 min-h-9 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-orange-500 hover:text-orange-500 flex items-center justify-center text-[var(--text-muted)]"
                                     >
                                       <Plus className="w-3.5 h-3.5" />
                                     </button>
@@ -3054,10 +2673,11 @@ export const LogView: React.FC = () => {
                                       <button
                                         type="button"
                                         onClick={() => handleRemoveLastSetBox(draft, exIdx)}
+                                        aria-label={`Remove last set for ${ex.exerciseName}`}
                                         title="Remove Last Set"
-                                        className="w-7 h-8 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-rose-400 hover:text-rose-500 flex items-center justify-center text-[var(--text-muted)]"
+                                        className="min-w-9 min-h-9 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-rose-400 hover:text-rose-500 flex items-center justify-center text-[var(--text-muted)]"
                                       >
-                                        <Minus className="w-3 h-3" />
+                                        <Minus className="w-3.5 h-3.5" />
                                       </button>
                                     )}
 
@@ -3782,7 +3402,8 @@ export const LogView: React.FC = () => {
                                           }
                                           data-tooltip="Add Set"
                                           title="Add Set"
-                                          className="w-9 h-11 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-orange-500 hover:text-orange-500 flex items-center justify-center text-slate-400 transition-colors"
+                                          aria-label={`Add set for ${ex.exerciseName}`}
+                                          className="min-w-9 h-11 rounded-xl border border-dashed border-slate-300 dark:border-slate-700 hover:border-orange-500 hover:text-orange-500 flex items-center justify-center text-slate-400 transition-colors"
                                         >
                                           <Plus className="w-4 h-4" />
                                         </button>
@@ -3792,7 +3413,8 @@ export const LogView: React.FC = () => {
                                             onClick={() => handleRemoveLastSetBox(draft, exIdx)}
                                             data-tooltip="Remove Last Set"
                                             title="Remove Last Set"
-                                            className="w-8 h-11 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 hover:border-rose-400 hover:text-rose-500 flex items-center justify-center text-slate-400 transition-colors"
+                                            aria-label={`Remove last set for ${ex.exerciseName}`}
+                                            className="min-w-9 h-11 rounded-xl border border-dashed border-slate-200 dark:border-slate-800 hover:border-rose-400 hover:text-rose-500 flex items-center justify-center text-slate-400 transition-colors"
                                           >
                                             <Minus className="w-3.5 h-3.5" />
                                           </button>
@@ -4249,7 +3871,7 @@ export const LogView: React.FC = () => {
                                   );
                                 }
                               }}
-                              className="px-5 py-2.5 rounded-2xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs inline-flex items-center gap-1.5 transition-all"
+                              className="h-11 px-5 rounded-2xl bg-orange-500 hover:bg-orange-600 text-white font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-all"
                             >
                               {isMobilityFlowWorkout ? (
                                 <Check className="w-4 h-4" />

@@ -17,15 +17,15 @@ import {
   shiftIsoDate,
 } from '../utils/calculations';
 import { normalizeScheduleStatus } from '../utils/scheduleStatus';
+import { STORAGE_KEYS, migrateLegacyStorageKeysOnce } from '../utils/storageKeys';
 
 export const GOOGLE_TASKS_SCOPE = 'https://www.googleapis.com/auth/tasks';
 export const GOOGLE_TASKS_TARGET_LIST_ID = 'MDUzMDg2ODk5MjYwNjQzOTk5MzY6MDow';
 const PREFERRED_LIST_ID = GOOGLE_TASKS_TARGET_LIST_ID;
-const TOKEN_STORAGE_KEY = 'ironpulse_google_tasks_token';
-const TOKEN_EXPIRY_KEY = 'ironpulse_google_tasks_token_exp';
-const PENDING_TASK_OPS_STORAGE_KEY = 'wt_gtasks_pending_ops';
-const LEGACY_PENDING_TASK_OPS_KEY = 'ironpulse_google_tasks_pending_ops';
-const GOOGLE_CLIENT_ID_STORAGE_KEY = 'wt_google_client_id';
+const TOKEN_STORAGE_KEY = STORAGE_KEYS.GOOGLE_TASKS_TOKEN;
+const TOKEN_EXPIRY_KEY = STORAGE_KEYS.GOOGLE_TASKS_TOKEN_EXP;
+const PENDING_TASK_OPS_STORAGE_KEY = STORAGE_KEYS.GOOGLE_TASKS_PENDING_OPS;
+const GOOGLE_CLIENT_ID_STORAGE_KEY = STORAGE_KEYS.GOOGLE_CLIENT_ID;
 const TOKEN_EXPIRY_BUFFER_MS = 2 * 60 * 1000; // Refresh if within 2 minutes of expiry
 const RETRY_BACKOFF_MS = [500, 1500, 3000] as const;
 
@@ -236,66 +236,7 @@ function buildQueueScheduleId(input: {
   return `dt::${input.date}::${normalizeTaskWorkoutTitle(input.workoutName) || 'workout'}`;
 }
 
-let hasMigratedLegacyPendingOps = false;
-
-/**
- * Runs one-time startup migration from legacy `ironpulse_google_tasks_pending_ops`
- * into the coalesced `wt_gtasks_pending_ops` key.
- */
-function migrateLegacyPendingOpsOnce(): void {
-  if (hasMigratedLegacyPendingOps || typeof window === 'undefined') return;
-  hasMigratedLegacyPendingOps = true;
-  try {
-    const legacyRaw = window.localStorage.getItem(LEGACY_PENDING_TASK_OPS_KEY);
-    if (!legacyRaw) return;
-    const raw = window.localStorage.getItem(PENDING_TASK_OPS_STORAGE_KEY);
-    const legacyArr = JSON.parse(legacyRaw);
-    const currentArr = raw ? JSON.parse(raw) : [];
-    const merged: PersistedTaskOp[] = Array.isArray(currentArr) ? [...currentArr] : [];
-    if (Array.isArray(legacyArr)) {
-      for (const item of legacyArr) {
-        if (!item || typeof item !== 'object') continue;
-        const op: CoalescedTaskOpType =
-          item.op === 'upsert' || item.op === 'complete' || item.op === 'delete'
-            ? item.op
-            : mapActionToCoalescedOp(item.action || 'pending');
-        const date = item.payload?.date || item.date || getTodayIsoDate();
-        const workoutName = item.payload?.workoutName || item.workoutName;
-        const scheduleId = buildQueueScheduleId({
-          scheduleId: item.scheduleId,
-          date,
-          workoutName,
-        });
-        const normalized: PersistedTaskOp = {
-          scheduleId,
-          op,
-          payload: {
-            date,
-            workoutName,
-            item: item.payload?.item || item.item,
-            preset: item.payload?.preset || item.preset,
-          },
-          updatedAt: item.updatedAt || item.queuedAt || new Date().toISOString(),
-        };
-        const existingIdx = merged.findIndex((m) => m.scheduleId === scheduleId);
-        if (existingIdx >= 0) merged[existingIdx] = normalized;
-        else merged.push(normalized);
-      }
-    }
-    window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
-    if (merged.length > 0) {
-      window.localStorage.setItem(PENDING_TASK_OPS_STORAGE_KEY, JSON.stringify(merged));
-    }
-  } catch {
-    try {
-      window.localStorage.removeItem(LEGACY_PENDING_TASK_OPS_KEY);
-    } catch {
-      // ignore
-    }
-  }
-}
-
-migrateLegacyPendingOpsOnce();
+migrateLegacyStorageKeysOnce();
 
 export function loadQueuedSingleTaskOps(): PersistedTaskOp[] {
   if (typeof window === 'undefined') return [];

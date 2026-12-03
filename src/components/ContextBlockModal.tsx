@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Trash2, X } from 'lucide-react';
+import { Trash2 } from 'lucide-react';
 import { ContextBlock, ContextCategory } from '../types/workout';
 import { useWorkoutStore } from '../store/useWorkoutStore';
 import { CONTEXT_CATEGORY_LIST, normalizeScheduleStatus } from '../utils/scheduleStatus';
 import { getTodayIsoDate } from '../utils/calculations';
-import { ModalPortal } from './ModalPortal';
+import { Sheet, SheetHeader } from './Sheet';
 
 export interface ContextBlockModalProps {
   open: boolean;
@@ -118,26 +118,13 @@ export const ContextBlockModal: React.FC<ContextBlockModalProps> = ({
   };
 
   return (
-    <ModalPortal open={open} onClose={onClose} tier="primary">
-      <div className="w-full max-w-md max-h-[90vh] overflow-y-auto bg-white dark:bg-slate-900 rounded-3xl border border-slate-200 dark:border-slate-800 p-5 shadow-2xl text-[var(--text-primary)] space-y-4">
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <h3 className="font-display font-bold text-base">
-              {editingBlock ? 'Edit Schedule Flag / Note' : 'Add Schedule Flag / Note'}
-            </h3>
-            <p className="text-[11px] text-[var(--text-muted)]">
-              Log trips, holidays, injury/rehab, or life events explaining schedule changes.
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close modal"
-            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-[var(--text-muted)] hover:text-[var(--text-primary)] shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <Sheet open={open} onClose={onClose} tier="primary" maxWidthClass="max-w-md">
+      <SheetHeader
+        title={editingBlock ? 'Edit Schedule Flag / Note' : 'Add Schedule Flag / Note'}
+        subtitle="Log trips, holidays, injury/rehab, or life events explaining schedule changes."
+        onClose={onClose}
+      />
+      <div className="p-5 overflow-y-auto text-[var(--text-primary)] space-y-4">
 
         {/* Category Selector Pills */}
         <div className="space-y-1.5">
@@ -202,7 +189,7 @@ export const ContextBlockModal: React.FC<ContextBlockModalProps> = ({
                   setEndDate(nextStart);
                 }
               }}
-              className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              className="w-full min-w-0 px-2.5 py-2 text-xs font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
           </div>
           <div className="min-w-0">
@@ -212,7 +199,7 @@ export const ContextBlockModal: React.FC<ContextBlockModalProps> = ({
               min={startDate}
               value={endDate}
               onChange={(e) => setEndDate(e.target.value)}
-              className="w-full min-w-0 px-2.5 py-2 text-xs font-mono rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
+              className="w-full min-w-0 px-2.5 py-2 text-xs font-mono tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800"
             />
           </div>
         </div>
@@ -243,7 +230,7 @@ export const ContextBlockModal: React.FC<ContextBlockModalProps> = ({
             <div className="text-xs font-bold text-[var(--text-primary)]">
               Mark overlapping Pending workouts as Skipped
             </div>
-            <div className="text-[11px] text-[var(--text-muted)] mt-0.5">
+            <div className="text-[11px] text-[var(--text-muted)] mt-0.5 tabular-nums">
               {overlappingPendingCount > 0
                 ? `${overlappingPendingCount} pending workout${
                     overlappingPendingCount === 1 ? '' : 's'
@@ -291,6 +278,6 @@ export const ContextBlockModal: React.FC<ContextBlockModalProps> = ({
           </div>
         </div>
       </div>
-    </ModalPortal>
+    </Sheet>
   );
 };

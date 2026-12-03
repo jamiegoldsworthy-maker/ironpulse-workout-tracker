@@ -1,7 +1,8 @@
 import { PresetFormatMode, WorkoutPreset } from '../types/workout';
 import { resolveMobilityDurationSeconds } from './calculations';
+import { STORAGE_KEYS } from './storageKeys';
 
-export const SAVED_LIBRARY_FILTERS_KEY = 'wt_saved_library_filters';
+export const SAVED_LIBRARY_FILTERS_KEY = STORAGE_KEYS.SAVED_LIBRARY_FILTERS;
 
 export type StructureFilterId =
   | 'standard'

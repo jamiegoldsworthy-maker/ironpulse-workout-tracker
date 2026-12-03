@@ -76,6 +76,8 @@ import {
 } from '../utils/libraryFilters';
 import { useIsMobileView } from '../utils/useIsMobileView';
 import { ModalPortal } from './ModalPortal';
+import { PresetCard } from './library/PresetCard';
+import { PresetEditorModal } from './library/PresetEditorModal';
 import { BulkEditWorkoutsModal } from './BulkEditWorkoutsModal';
 
 const CARDIO_MODES: CardioMode[] = ['Ruck', 'Cycle', 'Run', 'Row', 'Swim', 'Other'];
@@ -1023,404 +1025,62 @@ export const LibraryView: React.FC = () => {
             const isStructureFiltered = filters.structureModes.includes(structureMeta.filterId);
 
             return (
-              <div
+              <PresetCard
                 key={preset.presetUuid}
-                className={`bg-white dark:bg-slate-900 rounded-2xl border transition-all shadow-2xs overflow-hidden ${
-                  isSelected
-                    ? 'border-orange-500 ring-2 ring-orange-500/25'
-                    : isExpanded
-                    ? 'border-orange-500/40'
-                    : 'border-slate-200/80 dark:border-slate-800 hover:border-orange-500/35'
-                }`}
-              >
-                {/* Compact Single-Row Collapsible Header (Selects in Selection Mode, Expands Normally) */}
-                <div className="w-full px-4 py-3 flex items-center justify-between gap-2.5 hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors">
-                  {selectionMode && (
-                    <button
-                      type="button"
-                      onClick={() => toggleSelectPreset(preset.presetUuid)}
-                      aria-label={isSelected ? `Deselect ${preset.title}` : `Select ${preset.title}`}
-                      className={`p-0.5 rounded-lg shrink-0 transition-colors ${
-                        isSelected ? 'text-orange-500' : 'text-slate-400 hover:text-orange-500'
-                      }`}
-                    >
-                      {isSelected ? (
-                        <CheckSquare className="w-5 h-5" />
-                      ) : (
-                        <Square className="w-5 h-5" />
-                      )}
-                    </button>
-                  )}
-
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() =>
-                      selectionMode
-                        ? toggleSelectPreset(preset.presetUuid)
-                        : togglePresetCardExpanded(preset.presetUuid)
-                    }
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        if (selectionMode) {
-                          toggleSelectPreset(preset.presetUuid);
-                        } else {
-                          togglePresetCardExpanded(preset.presetUuid);
-                        }
-                      }
-                    }}
-                    aria-expanded={isExpanded}
-                    className="min-w-0 flex-1 text-left space-y-1.5 cursor-pointer focus:outline-none"
-                  >
-                    <div className="flex items-center gap-2 min-w-0">
-                      <h3 className="font-display font-bold text-sm sm:text-[15px] text-slate-900 dark:text-slate-100 truncate">
-                        {preset.title}
-                      </h3>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleCategoryFilter(preset.workoutType);
-                        }}
-                        title={
-                          isCategoryFiltered
-                            ? `Remove "${preset.workoutType}" category filter`
-                            : `Filter by "${preset.workoutType}" category`
-                        }
-                        className={`px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all ${
-                          isCategoryFiltered
-                            ? 'bg-orange-500 text-white border-orange-500 ring-1 ring-orange-400/60 shadow-2xs'
-                            : 'bg-orange-500/15 text-orange-600 dark:text-orange-400 border-orange-500/20 hover:bg-orange-500/25'
-                        }`}
-                      >
-                        {preset.workoutType}
-                      </button>
-
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleArrayFilter('structureModes', structureMeta.filterId);
-                        }}
-                        title={
-                          isStructureFiltered
-                            ? `Remove ${structureMeta.label} filter`
-                            : `Filter by ${structureMeta.label}`
-                        }
-                        className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all ${
-                          isStructureFiltered
-                            ? structureMeta.activeClass
-                            : structureMeta.idleClass
-                        }`}
-                      >
-                        {structureMeta.label}
-                      </button>
-
-                      {preset.isBiteSize ? (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFilters((prev) => ({
-                              ...prev,
-                              biteSizeOnly: !prev.biteSizeOnly,
-                            }));
-                          }}
-                          title={
-                            filters.biteSizeOnly
-                              ? 'Remove Bite-Size filter'
-                              : 'Filter by Bite-Size workouts'
-                          }
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold uppercase tracking-wider border transition-all ${
-                            filters.biteSizeOnly
-                              ? 'bg-amber-500 text-white border-amber-500 ring-1 ring-amber-400/60 shadow-2xs'
-                              : 'bg-amber-500/15 text-amber-700 dark:text-amber-300 border-amber-500/25 hover:bg-amber-500/25'
-                          }`}
-                        >
-                          <Zap className="w-2.5 h-2.5 fill-current" />
-                          Bite-Size{preset.durationMinutes ? ` · ${preset.durationMinutes}m` : ''}
-                        </button>
-                      ) : preset.durationMinutes ? (
-                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                          <Clock className="w-2.5 h-2.5 text-orange-500" />
-                          {preset.durationMinutes}m
-                        </span>
-                      ) : null}
-
-                      {preset.videoUrl && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setFilters((prev) => ({
-                              ...prev,
-                              hasVideoOnly: !prev.hasVideoOnly,
-                            }));
-                          }}
-                          title={
-                            filters.hasVideoOnly
-                              ? 'Remove Video filter'
-                              : 'Filter by Follow-Along Video workouts'
-                          }
-                          className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-bold border transition-all ${
-                            filters.hasVideoOnly
-                              ? 'bg-rose-600 text-white border-rose-600 ring-1 ring-rose-400/60 shadow-2xs'
-                              : 'bg-rose-500/12 text-rose-600 dark:text-rose-400 border-rose-500/20 hover:bg-rose-500/25'
-                          }`}
-                        >
-                          <Play className="w-2.5 h-2.5 fill-current" />
-                          Video
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    {!selectionMode && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          addWorkoutToSession(preset.presetUuid);
-                          setActiveTab('log');
-                        }}
-                        data-tooltip="Quick start in Log"
-                        title="Quick start in Log"
-                        aria-label={`Start ${preset.title} in Log`}
-                        className="p-1.5 rounded-xl bg-orange-500/12 text-orange-600 dark:text-orange-400 hover:bg-orange-500 hover:text-white shrink-0 transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                      </button>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => togglePresetCardExpanded(preset.presetUuid)}
-                      aria-label={isExpanded ? 'Collapse workout card' : 'Expand workout card'}
-                      className="p-1.5 rounded-xl bg-slate-100/80 dark:bg-slate-800 text-slate-500 dark:text-slate-400 hover:text-orange-500 shrink-0 transition-colors"
-                    >
-                      {isExpanded ? (
-                        <ChevronUp className="w-4 h-4" />
-                      ) : (
-                        <ChevronDown className="w-4 h-4" />
-                      )}
-                    </button>
-                  </div>
-                </div>
-
-                {/* Expanded Body: Actions, Coaching Notes, Exercises & Tags */}
-                {isExpanded && (
-                  <div className="px-4 pb-4 pt-3 border-t border-slate-100 dark:border-slate-800 space-y-3">
-                    {/* Action Buttons & Optional Timer/Legacy Badges */}
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {preset.legacyWorkoutId && (
-                          <span className="font-mono text-[10px] font-bold px-2 py-0.5 rounded-lg bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
-                            {preset.legacyWorkoutId}
-                          </span>
-                        )}
-                        {preset.defaultTimer &&
-                          (preset.defaultTimer.mode === 'circuit' ||
-                            (Number(preset.defaultTimer.restSec) || 0) > 0) && (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg text-[10px] font-semibold bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300">
-                              <Timer className="w-3 h-3 text-orange-500" />
-                              {preset.defaultTimer.mode === 'circuit'
-                                ? (preset.defaultTimer.workSec ?? 60) === 0
-                                  ? `${preset.defaultTimer.rounds ?? 0} rnds · ${
-                                      (preset.defaultTimer.restSec ?? 0) === 0
-                                        ? 'No Rest'
-                                        : `${preset.defaultTimer.restSec}s rest`
-                                    }`
-                                  : `${preset.defaultTimer.rounds ?? 10}× ${
-                                      preset.defaultTimer.workSec ?? 60
-                                    }s/${preset.defaultTimer.restSec ?? 0}s`
-                                : `${preset.defaultTimer.restSec}s Rest`}
-                            </span>
-                          )}
-                      </div>
-
-                      <div className="flex flex-wrap items-center gap-1.5 ml-auto">
-                        <button
-                          type="button"
-                          data-tooltip="Start workout on Gym Floor"
-                          title="Start workout on Gym Floor"
-                          onClick={() => {
-                            addWorkoutToSession(preset.presetUuid);
-                            setActiveTab('log');
-                          }}
-                          className="px-3 py-1.5 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold inline-flex items-center gap-1 shadow-2xs transition-colors"
-                        >
-                          <Play className="w-3 h-3 fill-current" />
-                          Start
-                        </button>
-
-                        <button
-                          type="button"
-                          data-tooltip="Edit workout"
-                          title="Edit workout"
-                          onClick={() => setEditingPreset(JSON.parse(JSON.stringify(preset)))}
-                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-orange-500 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-                        >
-                          <Edit3 className="w-3.5 h-3.5" />
-                          Edit
-                        </button>
-
-                        <button
-                          type="button"
-                          data-tooltip="Clone preset and open in editor"
-                          title="Clone preset and open in editor"
-                          onClick={() => {
-                            const cloned = duplicatePreset(preset.presetUuid);
-                            if (cloned) {
-                              setEditingPreset(JSON.parse(JSON.stringify(cloned)));
-                              showToast(`Duplicated "${preset.title}" — editing copy`);
-                            }
-                          }}
-                          className="px-2.5 py-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:text-orange-500 text-xs font-semibold inline-flex items-center gap-1 transition-colors"
-                        >
-                          <Copy className="w-3.5 h-3.5" />
-                          Duplicate
-                        </button>
-
-                        <button
-                          type="button"
-                          data-tooltip="Delete workout"
-                          title="Delete workout"
-                          onClick={() => {
-                            deletePreset(preset.presetUuid);
-                            showToast(`Deleted "${preset.title}"`);
-                          }}
-                          className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-400 hover:text-rose-500 transition-colors"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      </div>
-                    </div>
-
-                    {preset.videoUrl && (
-                      <a
-                        href={preset.videoUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="w-full py-2 px-3 rounded-xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/25 text-rose-600 dark:text-rose-400 text-xs font-bold inline-flex items-center justify-center gap-1.5 transition-colors"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        Open Follow-Along Video
-                        <ExternalLink className="w-3 h-3 opacity-80" />
-                      </a>
-                    )}
-
-                    {preset.workoutNotes && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 bg-orange-500/[0.06] border border-orange-500/15 rounded-xl px-3 py-2 leading-relaxed">
-                        {preset.workoutNotes}
-                      </p>
-                    )}
-
-                    {/* Clean Exercises List */}
-                    {preset.exercises.length > 0 ? (
-                      <div className="space-y-1.5">
-                        {preset.exercises.map((ex, i) => (
-                          <div
-                            key={i}
-                            className="text-xs flex flex-wrap items-center justify-between gap-2 py-2 px-3 rounded-xl bg-slate-50 dark:bg-slate-800/50 border border-slate-100 dark:border-slate-800/80"
-                          >
-                            <div className="flex items-center gap-2 min-w-0">
-                              <span className="w-5 h-5 rounded-full bg-slate-200 dark:bg-slate-700 text-[10px] font-bold flex items-center justify-center shrink-0 tabular-nums">
-                                {i + 1}
-                              </span>
-                              <span className="font-semibold text-slate-800 dark:text-slate-200">
-                                {ex.side ? (
-                                  <span className="mr-1.5 px-1.5 py-0.2 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400 text-[10px] font-bold">
-                                    {ex.side}
-                                  </span>
-                                ) : null}
-                                {ex.exerciseName}
-                              </span>
-                            </div>
-                            <span className="font-mono text-[11px] font-semibold text-orange-600 dark:text-orange-400 tabular-nums ml-auto">
-                              {ex.trackingType === 'mobility'
-                                ? formatMobilityDurationSeconds(
-                                    resolveMobilityDurationSeconds(ex)
-                                  ) || 'Flow'
-                                : ex.trackingType === 'cardio'
-                                ? `${ex.cardioMode || 'Cardio'} (${ex.defaultDistanceUnit || 'mi'})`
-                                : preset.formatMode === 'amrap'
-                                ? `${ex.defaultReps}/rd${
-                                    ex.isPerSide ? ' · /side' : ''
-                                  } @ ${formatLoadBadge(ex.loadType, ex.defaultWeight, undefined, ex.secondaryWeightKg)}`
-                                : `${ex.defaultSets} × ${ex.defaultReps}${
-                                    ex.isPerSide ? '/side' : ''
-                                  } @ ${formatLoadBadge(ex.loadType, ex.defaultWeight, undefined, ex.secondaryWeightKg)}`}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    ) : (
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400 italic px-2 py-1">
-                        Follow-along video routine (no individual set tracking required).
-                      </div>
-                    )}
-
-                    {/* Tags & Program Pills Footer */}
-                    {(preset.tags?.length > 0 || linkedPrograms.length > 0) && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100 dark:border-slate-800 text-[11px]">
-                        <div className="flex flex-wrap gap-1">
-                          {preset.tags?.map((t) => (
-                            <span
-                              key={t}
-                              className="px-2 py-0.5 rounded-md bg-slate-100 dark:bg-slate-800 text-slate-500 dark:text-slate-400 font-medium"
-                            >
-                              #{t}
-                            </span>
-                          ))}
-                        </div>
-                        {linkedPrograms.length > 0 && (
-                          <span className="text-slate-400 font-medium truncate">
-                            {linkedPrograms.map((p) => p.title).join(', ')}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
+                preset={preset}
+                linkedPrograms={linkedPrograms}
+                structureMeta={structureMeta}
+                isExpanded={isExpanded}
+                isSelected={isSelected}
+                selectionMode={selectionMode}
+                isCategoryFiltered={isCategoryFiltered}
+                isStructureFiltered={isStructureFiltered}
+                biteSizeOnly={filters.biteSizeOnly}
+                hasVideoOnly={filters.hasVideoOnly}
+                onToggleSelect={() => toggleSelectPreset(preset.presetUuid)}
+                onToggleExpand={() => togglePresetCardExpanded(preset.presetUuid)}
+                onToggleCategoryFilter={() => toggleCategoryFilter(preset.workoutType)}
+                onToggleStructureFilter={() =>
+                  toggleArrayFilter('structureModes', structureMeta.filterId)
+                }
+                onToggleBiteSizeFilter={() =>
+                  setFilters((prev) => ({ ...prev, biteSizeOnly: !prev.biteSizeOnly }))
+                }
+                onToggleVideoFilter={() =>
+                  setFilters((prev) => ({ ...prev, hasVideoOnly: !prev.hasVideoOnly }))
+                }
+                onStart={() => {
+                  addWorkoutToSession(preset.presetUuid);
+                  setActiveTab('log');
+                }}
+                onEdit={() => setEditingPreset(JSON.parse(JSON.stringify(preset)))}
+                onDuplicate={() => {
+                  const cloned = duplicatePreset(preset.presetUuid);
+                  if (cloned) {
+                    setEditingPreset(JSON.parse(JSON.stringify(cloned)));
+                    showToast(`Duplicated "${preset.title}" — editing copy`);
+                  }
+                }}
+                onDelete={() => {
+                  deletePreset(preset.presetUuid);
+                  showToast(`Deleted "${preset.title}"`);
+                }}
+              />
             );
           })}
         </div>
       )}
 
       {/* PRESET EDITOR MODAL (Portaled) */}
-      <ModalPortal
+      <PresetEditorModal
         open={Boolean(editingPreset)}
+        isExistingPreset={Boolean(
+          editingPreset && presets.some((p) => p.presetUuid === editingPreset.presetUuid)
+        )}
         onClose={closePresetEditorModal}
-        sheetOnMobile
-        backdropClassName="items-end sm:items-center p-0 sm:p-4 bg-black/65 backdrop-blur-xs"
       >
         {editingPreset && (
-          <div className="w-full max-w-2xl bg-white dark:bg-slate-900 rounded-t-3xl sm:rounded-3xl border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-            <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between">
-              <div>
-                <h3 className="font-display font-bold text-base sm:text-lg text-slate-900 dark:text-slate-100">
-                  {presets.some((p) => p.presetUuid === editingPreset.presetUuid)
-                    ? 'Edit Workout Preset'
-                    : 'Create Workout Preset'}
-                </h3>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Configure exercises, default weights, sets, and timer settings
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={closePresetEditorModal}
-                title="Close editor"
-                className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
+          <>
 
             <div className="p-4 sm:p-5 overflow-y-auto overflow-x-hidden overscroll-contain space-y-4 flex-1">
               {/* Row 1: Workout Name + Category (with +/Edit Manager) */}
@@ -3719,23 +3379,23 @@ export const LibraryView: React.FC = () => {
                     closePresetEditorModal();
                     showToast(`Saved "${savedTitle}"!`);
                   }}
-                  className="px-5 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-sm"
+                  className="h-11 px-5 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 text-white shadow-sm"
                 >
                   Save Workout
                 </button>
               </div>
             </div>
-          </div>
+          </>
         )}
-      </ModalPortal>
+      </PresetEditorModal>
 
       {/* STICKY BULK ACTION BAR (shown above bottom navigation when >= 1 selected) */}
       {selectionMode && selectedPresetIds.length > 0 && (
         <div
-          style={{ position: 'sticky', bottom: '4.5rem', zIndex: 35 }}
+          style={{ position: 'sticky', bottom: 'calc(var(--bottom-chrome-height) + 0.5rem)', zIndex: 35 }}
           className="mx-auto max-w-md rounded-2xl bg-slate-900 dark:bg-slate-800 text-white border border-slate-700 px-4 py-3 shadow-2xl flex items-center justify-between gap-3"
         >
-          <span className="text-xs font-bold">
+          <span className="text-xs font-bold tabular-nums">
             <span className="text-orange-400 font-mono">{selectedPresetIds.length}</span> selected
           </span>
           <div className="flex items-center gap-2">

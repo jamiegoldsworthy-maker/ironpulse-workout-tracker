@@ -8,7 +8,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ModalPortal } from './ModalPortal';
+import { Sheet, SheetHeader } from './Sheet';
 import { BulkPresetPatch } from '../store/useWorkoutStore';
 import { WorkoutPreset, WorkoutProgram } from '../types/workout';
 
@@ -177,28 +177,19 @@ export const BulkEditWorkoutsModal: React.FC<BulkEditWorkoutsModalProps> = ({
   };
 
   return (
-    <ModalPortal open={open} onClose={() => !isSaving && onClose()} tier="primary" sheetOnMobile>
-      <div className="w-full max-w-xl rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
-        {/* Header */}
-        <div className="px-5 py-4 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-          <div>
-            <h3 className="font-display font-bold text-base sm:text-lg text-slate-900 dark:text-slate-100">
-              Bulk Edit Workouts ({selectedPresets.length})
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              All fields stay <strong className="text-slate-700 dark:text-slate-300">No Change</strong> unless explicitly modified below.
-            </p>
-          </div>
-          <button
-            type="button"
-            disabled={isSaving}
-            onClick={onClose}
-            aria-label="Close bulk edit modal"
-            className="p-2 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+    <Sheet open={open} onClose={() => !isSaving && onClose()} tier="primary" maxWidthClass="max-w-xl">
+      <SheetHeader
+        title={<span className="tabular-nums">Bulk Edit Workouts ({selectedPresets.length})</span>}
+        subtitle={
+          <>
+            All fields stay{' '}
+            <strong className="text-slate-700 dark:text-slate-300">No Change</strong> unless
+            explicitly modified below.
+          </>
+        }
+        onClose={isSaving ? undefined : onClose}
+        closeLabel="Close bulk edit modal"
+      />
 
         {/* Body */}
         <div className="p-4 sm:p-5 overflow-y-auto overscroll-contain space-y-4 flex-1">
@@ -581,7 +572,7 @@ export const BulkEditWorkoutsModal: React.FC<BulkEditWorkoutsModalProps> = ({
 
         {/* Footer */}
         <div className="px-5 py-3.5 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-          <span className="text-[11px] font-semibold text-slate-500">
+          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
             {activeChangeCount === 0
               ? 'Modify at least 1 field above'
               : `${activeChangeCount} field${activeChangeCount === 1 ? '' : 's'} will be updated`}
@@ -599,7 +590,7 @@ export const BulkEditWorkoutsModal: React.FC<BulkEditWorkoutsModalProps> = ({
               type="button"
               disabled={isSaving || activeChangeCount === 0}
               onClick={() => void handleSubmit()}
-              className="px-4 py-2 rounded-xl text-xs font-bold bg-orange-500 hover:bg-orange-600 disabled:opacity-40 text-white shadow-sm transition-colors"
+              className="px-4 py-2 rounded-xl text-xs font-bold tabular-nums bg-orange-500 hover:bg-orange-600 disabled:opacity-40 text-white shadow-sm transition-colors"
             >
               {isSaving
                 ? 'Updating...'
@@ -609,7 +600,6 @@ export const BulkEditWorkoutsModal: React.FC<BulkEditWorkoutsModalProps> = ({
             </button>
           </div>
         </div>
-      </div>
-    </ModalPortal>
+    </Sheet>
   );
 };

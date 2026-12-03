@@ -844,10 +844,10 @@ export const LiveTimerBar: React.FC = () => {
 
   // COMPACT FLOATING / EXPANDABLE TIMER BAR
   const containerPositionClass = isForcedMobile
-    ? 'sticky bottom-14 left-0 right-0 z-30 px-2.5 pb-1'
+    ? 'sticky bottom-above-chrome left-0 right-0 z-30 px-2.5 pb-1'
     : isForcedDesktop
     ? 'fixed bottom-4 left-60 right-0 z-30 px-3 pointer-events-none'
-    : 'fixed bottom-16 md:bottom-4 left-0 right-0 md:left-60 z-30 px-3 pointer-events-none';
+    : 'fixed bottom-above-chrome md:bottom-4 left-0 right-0 md:left-60 z-30 px-3 pb-1 md:pb-0 pointer-events-none';
 
   return (
     <div data-no-swipe="true" className={`${containerPositionClass} max-w-full overflow-x-hidden`}>

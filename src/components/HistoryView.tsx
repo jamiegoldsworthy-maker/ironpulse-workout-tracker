@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { StatusPill } from './StatusPill';
 import {
   BarChart,
   Bar,
@@ -444,7 +445,7 @@ export const HistoryView: React.FC = () => {
 
               <select
                 value={selectedWorkoutType}
-                onChange={(e) => setSelectedWorkoutType(e.target.value as any)}
+                onChange={(e) => setSelectedWorkoutType(e.target.value as WorkoutType | 'ALL')}
                 className="px-3 py-2 text-xs font-semibold rounded-xl bg-slate-100 dark:bg-slate-800"
               >
                 {WORKOUT_TYPES.map((wt) => (
@@ -614,6 +615,7 @@ export const HistoryView: React.FC = () => {
                           <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded bg-orange-500/15 text-orange-600 dark:text-orange-400">
                             {log.workoutType}
                           </span>
+                          <StatusPill status={log.status || 'completed'} size="xs" />
                         </div>
 
                         <div className="flex items-center gap-2">

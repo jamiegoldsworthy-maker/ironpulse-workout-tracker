@@ -913,7 +913,7 @@ export const SettingsView: React.FC = () => {
                     Countdown before Round 1 starts on fresh Circuit, EMOM, AMRAP &amp; Countdown timers
                   </div>
                 </div>
-                <span className="text-[11px] font-mono font-bold text-amber-600 dark:text-amber-400">
+                <span className="text-[11px] font-mono tabular-nums font-bold text-amber-600 dark:text-amber-400">
                   {(meta.timerPrepSeconds ?? 5) === 0
                     ? 'Off'
                     : `${meta.timerPrepSeconds ?? 5}s prep`}
@@ -1717,7 +1717,7 @@ export const SettingsView: React.FC = () => {
                   </span>
                 </div>
 
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs">
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 text-xs tabular-nums">
                   <div className="p-2.5 rounded-xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
                     <strong>{parsedProgramImport.cycleWeeks}</strong> Week Cycle
                   </div>
@@ -1762,7 +1762,7 @@ export const SettingsView: React.FC = () => {
         </div>
       )}
 
-      <div className="pt-2 pb-4 text-center text-[11px] font-mono text-[var(--text-muted)]">
+      <div className="pt-2 pb-4 text-center text-[11px] font-mono tabular-nums text-[var(--text-muted)]">
         Build: {__APP_BUILD__} ({__APP_BUILD_TIME__})
       </div>
 

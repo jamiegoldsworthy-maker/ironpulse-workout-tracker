@@ -13,7 +13,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { ModalPortal } from './ModalPortal';
+import { Sheet, SheetHeader } from './Sheet';
 import { useWorkoutStore } from '../store/useWorkoutStore';
 import { WorkoutPreset } from '../types/workout';
 import {
@@ -262,11 +262,16 @@ export const BiteSizeDrawerModal: React.FC<BiteSizeDrawerModalProps> = ({
   const progressPct = totalSec > 0 ? Math.min(100, Math.max(0, ((totalSec - remainingSec) / totalSec) * 100)) : 0;
 
   return (
-    <ModalPortal open={open} onClose={onClose} tier="primary" sheetOnMobile>
-      <div className="w-full max-w-lg rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xl overflow-hidden max-h-[88vh] flex flex-col">
-        {/* Header */}
-        <div className="px-4 py-3.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2 shrink-0">
-          <div className="flex items-center gap-2 min-w-0">
+    <Sheet open={open} onClose={onClose} tier="primary" maxWidthClass="max-w-lg" maxHeightClass="max-h-[88vh]">
+      <SheetHeader
+        title={guidedPreset ? guidedPreset.title : 'Bite-Size Movement Snacks'}
+        subtitle={
+          guidedPreset
+            ? `Guided ${Math.round(totalSec / 60)}m countdown · ${formatReadableDate(activeDate)}`
+            : `Quick-log onto ${formatReadableDate(activeDate)} (no schedule or Tasks clutter)`
+        }
+        icon={
+          <div className="flex items-center gap-2">
             {guidedPreset && (
               <button
                 type="button"
@@ -275,35 +280,19 @@ export const BiteSizeDrawerModal: React.FC<BiteSizeDrawerModalProps> = ({
                   setGuidedPreset(null);
                 }}
                 aria-label="Back to Bite-Size list"
-                className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-orange-500"
+                className="min-w-9 min-h-9 rounded-xl flex items-center justify-center bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:text-orange-500"
               >
                 <ChevronLeft className="w-4 h-4" />
               </button>
             )}
-            <div className="w-8 h-8 rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center shrink-0">
+            <div className="w-8 h-8 rounded-2xl bg-amber-500/15 text-amber-500 flex items-center justify-center">
               <Zap className="w-4 h-4 fill-current" />
             </div>
-            <div className="min-w-0">
-              <h3 className="font-display font-bold text-sm sm:text-base truncate">
-                {guidedPreset ? guidedPreset.title : 'Bite-Size Movement Snacks'}
-              </h3>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {guidedPreset
-                  ? `Guided ${Math.round(totalSec / 60)}m countdown · ${formatReadableDate(activeDate)}`
-                  : `Quick-log onto ${formatReadableDate(activeDate)} (no schedule or Tasks clutter)`}
-              </p>
-            </div>
           </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close Bite-Size drawer"
-            className="p-1.5 rounded-xl bg-slate-100 dark:bg-slate-800 text-slate-500 hover:text-slate-900 dark:hover:text-white shrink-0"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
+        }
+        onClose={onClose}
+        closeLabel="Close Bite-Size drawer"
+      />
 
         {/* BODY: Guided Timer Mode vs 3-Tap Selection List */}
         {guidedPreset ? (
@@ -688,7 +677,6 @@ export const BiteSizeDrawerModal: React.FC<BiteSizeDrawerModalProps> = ({
             )}
           </div>
         )}
-      </div>
-    </ModalPortal>
+    </Sheet>
   );
 };

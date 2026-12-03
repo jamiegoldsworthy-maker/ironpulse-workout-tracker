@@ -468,7 +468,7 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
                   <WifiOff className="w-3 h-3 shrink-0" />
                   <span>Offline</span>
                   {offlineSyncQueue.pendingCount > 0 && (
-                    <span className="font-mono text-[9px] px-1 rounded-full bg-amber-500/20">
+                    <span className="font-mono tabular-nums text-[9px] px-1 rounded-full bg-amber-500/20">
                       {offlineSyncQueue.pendingCount}
                     </span>
                   )}
@@ -826,10 +826,10 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
             {!isTimerSplitScreen && (
               <footer
                 aria-label="App version"
-                className={`text-center text-[11px] font-mono select-none ${
+                className={`text-center text-[11px] font-mono tabular-nums select-none pt-3 ${
                   activeTab === 'log' && timer.isOpen
-                    ? '-mt-36 pb-40 md:-mt-24 md:pb-28'
-                    : '-mt-16 pb-20 md:-mt-14 md:pb-6'
+                    ? 'pb-bottom-chrome-timer'
+                    : 'pb-bottom-chrome'
                 }`}
                 style={{ color: 'var(--text-muted)' }}
               >
@@ -843,13 +843,14 @@ export const Layout: React.FC<LayoutProps> = ({ children }) => {
 
           {/* Bottom Navigation Bar (Mobile or Forced Mobile) */}
           <nav
+            style={{ paddingBottom: 'max(0.375rem, env(safe-area-inset-bottom, 0px))' }}
             className={`${bottomNavClass} ${
               isTimerSplitScreen
                 ? 'shrink-0'
                 : isForcedMobile
                 ? 'sticky bottom-0'
                 : 'fixed bottom-0 inset-x-0'
-            } z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 px-1 py-1.5 items-center justify-around`}
+            } z-40 bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border-t border-slate-200/80 dark:border-slate-800 px-1 pt-1.5 items-center justify-around`}
           >
             {NAV_ITEMS.map((item) => {
               const Icon = item.icon;

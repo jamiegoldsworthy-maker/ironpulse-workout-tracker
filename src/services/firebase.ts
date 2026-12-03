@@ -22,7 +22,18 @@ import {
   Firestore,
   writeBatch,
   Unsubscribe,
+  DocumentData,
 } from 'firebase/firestore';
+import {
+  ContextBlock,
+  DailySchedule,
+  GlobalExercise,
+  UserMeta,
+  WorkoutLog,
+  WorkoutPreset,
+  WorkoutProgram,
+} from '../types/workout';
+import { STORAGE_KEYS } from '../utils/storageKeys';
 
 export interface FirebaseConfigInput {
   apiKey: string;
@@ -42,7 +53,7 @@ export type WtCollectionName =
   | 'wt_logs'
   | 'wt_context';
 
-const RUNTIME_CONFIG_KEY = 'wt_firebase_config_override';
+const RUNTIME_CONFIG_KEY = STORAGE_KEYS.FIREBASE_CONFIG_OVERRIDE;
 
 /**
  * Recursively strips `undefined` values and converts non-finite numbers (`NaN`, `Infinity`)
@@ -334,13 +345,13 @@ export async function pullAllUserCollections(uid: string) {
 }
 
 export interface RealtimeSyncCallbacks {
-  onExercises: (items: any[]) => void;
-  onPresets: (items: any[]) => void;
-  onPrograms: (items: any[]) => void;
-  onSchedules: (items: any[]) => void;
-  onLogs: (items: any[]) => void;
-  onContextBlocks?: (items: any[]) => void;
-  onMeta: (meta: any | null) => void;
+  onExercises: (items: GlobalExercise[]) => void;
+  onPresets: (items: WorkoutPreset[]) => void;
+  onPrograms: (items: WorkoutProgram[]) => void;
+  onSchedules: (items: DailySchedule[]) => void;
+  onLogs: (items: WorkoutLog[]) => void;
+  onContextBlocks?: (items: ContextBlock[]) => void;
+  onMeta: (meta: UserMeta | null) => void;
   onError: (collectionName: WtCollectionName, error: Error) => void;
 }
 
@@ -357,15 +368,15 @@ export function subscribeToUserCollections(
 
   const unsubscribers: Unsubscribe[] = [];
 
-  const watchCollection = (
+  const watchCollection = <T,>(
     name: Exclude<WtCollectionName, 'wt_meta'>,
-    onData: (docs: any[]) => void
+    onData: (docs: T[]) => void
   ) => {
     const q = query(collection(db, name), where('uid', '==', uid));
     const unsub = onSnapshot(
       q,
       (snapshot) => {
-        const docs = snapshot.docs.map((d) => d.data());
+        const docs = snapshot.docs.map((d) => d.data() as T);
         onData(docs);
       },
       (err) => {
@@ -376,19 +387,19 @@ export function subscribeToUserCollections(
     unsubscribers.push(unsub);
   };
 
-  watchCollection('wt_exercises', callbacks.onExercises);
-  watchCollection('wt_presets', callbacks.onPresets);
-  watchCollection('wt_programs', callbacks.onPrograms);
-  watchCollection('wt_schedule', callbacks.onSchedules);
-  watchCollection('wt_logs', callbacks.onLogs);
+  watchCollection<GlobalExercise>('wt_exercises', callbacks.onExercises);
+  watchCollection<WorkoutPreset>('wt_presets', callbacks.onPresets);
+  watchCollection<WorkoutProgram>('wt_programs', callbacks.onPrograms);
+  watchCollection<DailySchedule>('wt_schedule', callbacks.onSchedules);
+  watchCollection<WorkoutLog>('wt_logs', callbacks.onLogs);
   if (callbacks.onContextBlocks) {
-    watchCollection('wt_context', callbacks.onContextBlocks);
+    watchCollection<ContextBlock>('wt_context', callbacks.onContextBlocks);
   }
 
   const metaUnsub = onSnapshot(
     doc(db, 'wt_meta', uid),
     (snap) => {
-      callbacks.onMeta(snap.exists() ? snap.data() : null);
+      callbacks.onMeta(snap.exists() ? (snap.data() as UserMeta) : null);
     },
     (err) => {
       console.error('[Firestore] Real-time listener error on wt_meta:', err);
@@ -405,13 +416,13 @@ export function subscribeToUserCollections(
 export async function pushAllLocalDataToFirestore(
   uid: string,
   payload: {
-    exercises: any[];
-    presets: any[];
-    programs: any[];
-    schedules: Record<string, any>;
-    logs: any[];
-    contextBlocks?: any[];
-    meta: any;
+    exercises: GlobalExercise[];
+    presets: WorkoutPreset[];
+    programs: WorkoutProgram[];
+    schedules: Record<string, DailySchedule>;
+    logs: WorkoutLog[];
+    contextBlocks?: ContextBlock[];
+    meta: UserMeta;
   }
 ): Promise<void> {
   const { db } = initFirebaseServices();
@@ -419,7 +430,7 @@ export async function pushAllLocalDataToFirestore(
 
   try {
     const nowIso = new Date().toISOString();
-    const operations: Array<{ col: WtCollectionName; id: string; data: any }> = [];
+    const operations: Array<{ col: WtCollectionName; id: string; data: DocumentData }> = [];
 
     if (payload.meta) {
       operations.push({
@@ -468,7 +479,7 @@ export async function pushAllLocalDataToFirestore(
     for (const [dateKey, sch] of Object.entries(payload.schedules)) {
       const docId = `${uid}_${dateKey}`;
       const stampedItems = Array.isArray(sch?.items)
-        ? sch.items.map((it: any) => ({ ...it, uid }))
+        ? sch.items.map((it) => ({ ...it, uid }))
         : [];
       operations.push({
         col: 'wt_schedule',
