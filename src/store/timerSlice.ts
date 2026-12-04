@@ -3,6 +3,7 @@ import { UserMeta } from '../types/workout';
 export interface TimerLaunchOptions {
   isWorkCountdown?: boolean;
   sessionLabel?: string;
+  setContextLabel?: string;
   activeExerciseNames?: string[];
   rotateExercisesPerRound?: boolean;
   skipPrep?: boolean;
@@ -26,6 +27,7 @@ export interface LiveTimerState {
   hasStartedSession?: boolean;
   isWorkCountdown?: boolean;
   sessionLabel?: string;
+  setContextLabel?: string;
   activeExerciseNames?: string[];
   rotateExercisesPerRound?: boolean;
   remainingSec: number;
@@ -80,6 +82,7 @@ export interface TimerSliceActions {
     finished: boolean;
     nextPhase?: 'prep' | 'work' | 'rest';
   };
+  adjustActiveTimerSeconds: (deltaSec: number) => { finished: boolean; remainingSec: number };
   closeTimer: () => void;
   tickTimer: (nowMs?: number) => {
     phaseChanged: boolean;
@@ -197,6 +200,7 @@ export function createTimerSlice<T extends TimerStoreSliceHost>(
           hasStartedSession: true,
           isWorkCountdown: Boolean(options?.isWorkCountdown),
           sessionLabel: options?.sessionLabel,
+          setContextLabel: options?.setContextLabel,
           activeExerciseNames: options?.activeExerciseNames,
           rotateExercisesPerRound: false,
           remainingSec: initialSec,
@@ -230,6 +234,7 @@ export function createTimerSlice<T extends TimerStoreSliceHost>(
           hasStartedSession: true,
           isWorkCountdown: false,
           sessionLabel: options?.sessionLabel,
+          setContextLabel: options?.setContextLabel,
           activeExerciseNames: options?.activeExerciseNames,
           rotateExercisesPerRound: Boolean(options?.rotateExercisesPerRound),
           remainingSec: initialSec,
@@ -641,6 +646,79 @@ export function createTimerSlice<T extends TimerStoreSliceHost>(
         },
       } as Partial<T>);
       return { phaseChanged: true, finished: true };
+    },
+
+    adjustActiveTimerSeconds: (deltaSec) => {
+      const t = get().timer;
+      const delta = Math.round(Number(deltaSec) || 0);
+      if (delta === 0) return { finished: false, remainingSec: t.remainingSec };
+
+      const now = Date.now();
+      const liveRemaining =
+        t.isRunning && t.phaseEndsAt !== null
+          ? Math.max(0, Math.ceil((t.phaseEndsAt - now) / 1000))
+          : Math.max(0, t.remainingSec);
+
+      const nextRemaining = liveRemaining + delta;
+      const nextTotal = Math.max(1, (t.totalPhaseSec || liveRemaining || 1) + delta);
+
+      // Subtracting to <= 0 triggers immediate normal completion
+      if (nextRemaining <= 0) {
+        if (t.mode === 'circuit' && t.phase === 'work') {
+          if (t.restSec > 0 && t.currentRound <= t.totalRounds) {
+            set({
+              timer: {
+                ...t,
+                phase: 'rest',
+                remainingSec: t.restSec,
+                totalPhaseSec: t.restSec,
+                phaseEndsAt: t.isRunning ? now + t.restSec * 1000 : null,
+              },
+            } as Partial<T>);
+            return { finished: false, remainingSec: t.restSec };
+          }
+          if (t.currentRound < t.totalRounds) {
+            const running = t.isRunning && t.workSec > 0;
+            set({
+              timer: {
+                ...t,
+                phase: 'work',
+                currentRound: t.currentRound + 1,
+                remainingSec: t.workSec,
+                totalPhaseSec: t.workSec,
+                isRunning: running,
+                phaseEndsAt: running ? now + t.workSec * 1000 : null,
+              },
+            } as Partial<T>);
+            return { finished: false, remainingSec: t.workSec };
+          }
+        }
+        set({
+          timer: {
+            ...t,
+            remainingSec: 0,
+            isRunning: false,
+            hasStartedSession: false,
+            phaseEndsAt: null,
+          },
+        } as Partial<T>);
+        return { finished: true, remainingSec: 0 };
+      }
+
+      const nextPhaseEndsAt =
+        t.isRunning
+          ? (t.phaseEndsAt !== null ? t.phaseEndsAt + delta * 1000 : now + nextRemaining * 1000)
+          : null;
+
+      set({
+        timer: {
+          ...t,
+          remainingSec: nextRemaining,
+          totalPhaseSec: Math.max(nextTotal, nextRemaining),
+          phaseEndsAt: nextPhaseEndsAt,
+        },
+      } as Partial<T>);
+      return { finished: false, remainingSec: nextRemaining };
     },
 
     closeTimer: () => {

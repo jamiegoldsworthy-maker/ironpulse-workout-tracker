@@ -78,6 +78,8 @@ import {
 } from '../services/firebase';
 import { STORAGE_KEYS } from '../utils/storageKeys';
 import {
+  buildDeterministicScheduledLogUuid,
+  deduplicateDraftsForDate,
   deduplicateLogs,
   hasLoggedWorkoutData,
   reconcileSchedulesAndLogs as reconcileSchedulesAndLogsCore,
@@ -465,6 +467,7 @@ interface WorkoutStoreState {
     exerciseNames: string[],
     rotateExercisesPerRound?: boolean
   ) => void;
+  adjustActiveTimerSeconds: (deltaSec: number) => { finished: boolean; remainingSec: number };
   closeTimer: () => void;
   tickTimer: (nowMs?: number) => {
     phaseChanged: boolean;
@@ -953,12 +956,16 @@ function buildInitialDraftsForDate(
       );
       drafts.push({
         ...built,
+        logUuid: buildDeterministicScheduledLogUuid(date, item.scheduleItemUuid),
         status: itemStatus,
         isSaved: itemStatus === 'completed' || itemStatus === 'skipped',
       });
     });
 
-    return { sessionGroupUuid: groupUuid, drafts };
+    return {
+      sessionGroupUuid: groupUuid,
+      drafts: deduplicateDraftsForDate(drafts, schedules),
+    };
   }
 
   // If no logs exist for this date, check if there are scheduled items for today
@@ -988,12 +995,16 @@ function buildInitialDraftsForDate(
         );
         drafts.push({
           ...built,
+          logUuid: buildDeterministicScheduledLogUuid(date, item.scheduleItemUuid),
           status: itemStatus,
           isSaved: itemStatus === 'completed' || itemStatus === 'skipped',
         });
       }
     });
-    return { sessionGroupUuid: groupUuid, drafts };
+    return {
+      sessionGroupUuid: groupUuid,
+      drafts: deduplicateDraftsForDate(drafts, schedules),
+    };
   }
 
   return { sessionGroupUuid: groupUuid, drafts: [] };
@@ -1750,6 +1761,8 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
         const date = targetDate || state.activeDate;
         const daySchedule = state.schedules[date];
         if (!daySchedule || daySchedule.items.length === 0) return 0;
+        // Wait for initial Firestore hydration before auto-seeding scheduled workouts
+        if (state.authUser && !state.hasCompletedCloudBootstrap) return 0;
 
         const existingDraftsForDate =
           state.activeDate === date
@@ -1807,6 +1820,7 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
             );
             addedDrafts.push({
               ...built,
+              logUuid: buildDeterministicScheduledLogUuid(date, item.scheduleItemUuid),
               status: itemStatus,
               isSaved: itemStatus === 'completed' || itemStatus === 'skipped',
             });
@@ -1859,7 +1873,10 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
 
           set({
             activeDate: date,
-            draftWorkouts: [...state.draftWorkouts, ...addedDrafts],
+            draftWorkouts: deduplicateDraftsForDate(
+              [...state.draftWorkouts, ...addedDrafts],
+              state.schedules
+            ),
             logs: nextLogs,
             timer: nextTimer,
           });
@@ -5619,7 +5636,9 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
                 state.meta.defaultDistanceUnit
               );
               const refreshedFloor =
-                !isUserActivelyTyping() && pendingDraftLogUuids.size === 0
+                !isUserActivelyTyping() &&
+                pendingDraftLogUuids.size === 0 &&
+                (!state.authUser || state.hasCompletedCloudBootstrap)
                   ? buildInitialDraftsForDate(
                       state.activeDate,
                       reconciled.logs,
@@ -5725,15 +5744,34 @@ export const useWorkoutStore = create<WorkoutStoreState>()(
               state.meta
             );
             const remoteIds = new Set(rebuiltFloor.drafts.map((d) => d.logUuid));
-            const previouslySyncedIds = new Set(state.logs.map((l) => l.logUuid));
-            const localOnlyDrafts = state.draftWorkouts.filter(
-              (d) =>
-                d.date === state.activeDate &&
-                !d.isSaved &&
-                !remoteIds.has(d.logUuid) &&
-                !previouslySyncedIds.has(d.logUuid)
+            const remoteSchedIds = new Set(
+              rebuiltFloor.drafts
+                .map((d) => d.scheduleItemUuid)
+                .filter((id): id is string => Boolean(id))
             );
-            const mergedDrafts = [...rebuiltFloor.drafts, ...localOnlyDrafts];
+            const remotePresetSlotKeys = new Set(
+              rebuiltFloor.drafts.map(
+                (d) => `${d.date}::${d.presetUuid}::${(d.slotRole || 'Primary').trim().toLowerCase()}`
+              )
+            );
+            const previouslySyncedIds = new Set(state.logs.map((l) => l.logUuid));
+            const localOnlyDrafts = state.draftWorkouts.filter((d) => {
+              if (d.date !== state.activeDate || d.isSaved) return false;
+              if (remoteIds.has(d.logUuid) || previouslySyncedIds.has(d.logUuid)) return false;
+              if (d.scheduleItemUuid && remoteSchedIds.has(d.scheduleItemUuid)) return false;
+              const isBite = Boolean(d.isBiteSize || d.slotRole === 'Bite-Size');
+              if (!isBite) {
+                const slotKey = `${d.date}::${d.presetUuid}::${(d.slotRole || 'Primary')
+                  .trim()
+                  .toLowerCase()}`;
+                if (remotePresetSlotKeys.has(slotKey)) return false;
+              }
+              return true;
+            });
+            const mergedDrafts = deduplicateDraftsForDate(
+              [...rebuiltFloor.drafts, ...localOnlyDrafts],
+              reconciled.schedules
+            );
 
             set({
               schedules: reconciled.schedules,

@@ -171,6 +171,8 @@ export const LogView: React.FC = () => {
     workoutTitles: string[];
   } | null>(null);
   const [openCueKey, setOpenCueKey] = useState<string | null>(null);
+  const [workoutRestOverrides, setWorkoutRestOverrides] = useState<Record<string, number>>({});
+  const REST_CYCLE_OPTIONS = [45, 60, 90, 120, 180] as const;
   const [visibleRirKeys, setVisibleRirKeys] = useState<Record<string, boolean>>({});
   const [editingCueKey, setEditingCueKey] = useState<string | null>(null);
   const [modifiedStructureLogUuids, setModifiedStructureLogUuids] = useState<
@@ -256,20 +258,16 @@ export const LogView: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!openExerciseMenuKey && !openCueKey) return;
+    if (!openExerciseMenuKey) return;
     const handleOutside = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null;
       if (openExerciseMenuKey && !target?.closest('[data-exercise-menu]')) {
         setOpenExerciseMenuKey(null);
       }
-      if (openCueKey && !target?.closest('[data-cue-popover]')) {
-        setOpenCueKey(null);
-      }
     };
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         setOpenExerciseMenuKey(null);
-        setOpenCueKey(null);
       }
     };
     document.addEventListener('mousedown', handleOutside);
@@ -278,7 +276,7 @@ export const LogView: React.FC = () => {
       document.removeEventListener('mousedown', handleOutside);
       document.removeEventListener('keydown', handleEsc);
     };
-  }, [openExerciseMenuKey, openCueKey]);
+  }, [openExerciseMenuKey]);
 
   // Auto-reset LogView to Today on mount or visibility return after 60+ min inactivity / date rollover;
   // within an active session (<60 min), preserve the user's selected date across tab switches.
@@ -779,16 +777,22 @@ export const LogView: React.FC = () => {
 
     if (reps > 0 && effectiveAutoRest && !isIntermediateInGroup) {
       const preset = presets.find((p) => p.presetUuid === draft.presetUuid);
+      const workoutOverrideRest = workoutRestOverrides[draft.logUuid];
       const restSec =
-        currentEx?.restSecOverride !== undefined
+        workoutOverrideRest !== undefined
+          ? Math.max(0, workoutOverrideRest)
+          : currentEx?.restSecOverride !== undefined
           ? Math.max(0, Number(currentEx.restSecOverride))
           : preset?.defaultTimer
           ? Math.max(0, Number(preset.defaultTimer.restSec ?? 0))
           : 60;
       if (restSec > 0) {
+        const totalSets = Math.max(1, (currentEx?.sets || []).length);
+        const loggedSetNum = Math.min(totalSets, setIdx + 1);
         startRestTimer(restSec, {
           skipPrep: true,
           sessionLabel: draft.workoutTitleSnapshot,
+          setContextLabel: `Set ${loggedSetNum} of ${totalSets} logged`,
           activeExerciseNames: currentEx?.exerciseName ? [currentEx.exerciseName] : undefined,
         });
       }
@@ -885,15 +889,38 @@ export const LogView: React.FC = () => {
     triggerToast(`Filled ghost targets from last ${ghostEx.exerciseName} session`);
   };
 
+  // Deduplicate active-date drafts so duplicate (presetUuid, slotRole) entries never render
+  const dedupedDraftWorkouts = useMemo(() => {
+    const seen = new Set<string>();
+    const scheduledItemsForDate = schedules[activeDate]?.items || [];
+    const result: DraftWorkoutCard[] = [];
+    for (const d of draftWorkouts) {
+      const isBite = Boolean(d.isBiteSize || d.slotRole === 'Bite-Size');
+      const scheduledCopies = scheduledItemsForDate.filter(
+        (it) => it.presetUuid === d.presetUuid
+      ).length;
+      const key = isBite
+        ? `bite::${d.logUuid}`
+        : scheduledCopies > 1 && d.scheduleItemUuid
+        ? `${d.date}::${d.presetUuid}::${d.scheduleItemUuid}`
+        : `${d.date}::${d.presetUuid}::${(d.slotRole || 'Primary').trim().toLowerCase()}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      result.push(d);
+    }
+    return result;
+  }, [draftWorkouts, schedules, activeDate]);
+
   // Determine which workout cards to render based on List vs Swipeable Cards mode
   const visibleWorkouts = useMemo(() => {
-    if (logLayoutMode === 'list' || draftWorkouts.length === 0) {
-      return draftWorkouts.map((d, idx) => ({ draft: d, originalIdx: idx }));
+    if (logLayoutMode === 'list' || dedupedDraftWorkouts.length === 0) {
+      return dedupedDraftWorkouts.map((d, idx) => ({ draft: d, originalIdx: idx }));
     }
     const safeIdx =
-      ((activeCardIdx % draftWorkouts.length) + draftWorkouts.length) % draftWorkouts.length;
-    return [{ draft: draftWorkouts[safeIdx], originalIdx: safeIdx }];
-  }, [logLayoutMode, draftWorkouts, activeCardIdx]);
+      ((activeCardIdx % dedupedDraftWorkouts.length) + dedupedDraftWorkouts.length) %
+      dedupedDraftWorkouts.length;
+    return [{ draft: dedupedDraftWorkouts[safeIdx], originalIdx: safeIdx }];
+  }, [logLayoutMode, dedupedDraftWorkouts, activeCardIdx]);
 
   return (
     <div
@@ -1399,56 +1426,86 @@ export const LogView: React.FC = () => {
                         )}
                         {preset?.defaultTimer &&
                           (preset.defaultTimer.mode === 'circuit' ||
-                            (Number(preset.defaultTimer.restSec) || 0) > 0) && (
-                            <button
-                              type="button"
-                              data-tooltip="Load preset timer settings into live timer"
-                              title="Load preset timer settings into live timer"
-                              onClick={() => {
-                                const exNames = draft.exercises
-                                  .map((e) => e.exerciseName)
-                                  .filter(Boolean);
-                                if (preset.defaultTimer?.mode === 'circuit') {
-                                  const isRotating =
-                                    preset.formatMode === 'emom_complex' &&
-                                    preset.defaultTimer.emomMode === 'rotating';
-                                  startCircuitTimer(
-                                    preset.defaultTimer.rounds ?? 15,
-                                    preset.defaultTimer.workSec ?? 60,
-                                    preset.defaultTimer.restSec ?? 0,
-                                    {
-                                      sessionLabel: preset.title,
-                                      activeExerciseNames: exNames,
-                                      rotateExercisesPerRound: isRotating,
-                                    }
-                                  );
-                                } else {
-                                  startRestTimer(preset.defaultTimer?.restSec || 0, {
-                                    isWorkCountdown: preset.formatMode === 'amrap',
-                                    sessionLabel: preset.title,
-                                    activeExerciseNames: exNames,
-                                  });
+                            (Number(preset.defaultTimer.restSec) || 0) > 0) &&
+                          (() => {
+                            const isCircuitPreset = preset.defaultTimer.mode === 'circuit';
+                            const effectiveRestSec =
+                              workoutRestOverrides[draft.logUuid] ??
+                              Number(preset.defaultTimer.restSec ?? 60);
+                            const formatRestShort = (sec: number) =>
+                              sec >= 120 && sec % 60 === 0 ? `${sec / 60}m` : `${sec}s`;
+
+                            return (
+                              <button
+                                type="button"
+                                data-tooltip={
+                                  isCircuitPreset
+                                    ? 'Load preset timer settings into live timer'
+                                    : 'Tap to cycle auto-rest duration (45s / 60s / 90s / 2m / 3m)'
                                 }
-                                triggerToast(`Loaded ${preset.title} timer`);
-                              }}
-                              className="px-2.5 py-1.5 rounded-xl bg-orange-500/10 hover:bg-orange-500 hover:text-white text-orange-600 dark:text-orange-400 text-[11px] font-bold inline-flex items-center gap-1 transition-colors"
-                            >
-                              <Timer className="w-3.5 h-3.5" />
-                              <span>
-                                {preset.defaultTimer.mode === 'circuit'
-                                  ? (preset.defaultTimer.workSec ?? 60) === 0
-                                    ? `${preset.defaultTimer.rounds ?? 0} rnds · ${
-                                        (preset.defaultTimer.restSec ?? 0) === 0
-                                          ? 'No Rest'
-                                          : `${preset.defaultTimer.restSec}s rest`
-                                      }`
-                                    : `${preset.defaultTimer.rounds ?? 15}×${
-                                        preset.defaultTimer.workSec ?? 60
-                                      }s/${preset.defaultTimer.restSec ?? 0}s`
-                                  : `${preset.defaultTimer.restSec}s Rest`}
-                              </span>
-                            </button>
-                          )}
+                                title={
+                                  isCircuitPreset
+                                    ? 'Load preset timer settings into live timer'
+                                    : 'Tap to cycle auto-rest duration (45s / 60s / 90s / 2m / 3m)'
+                                }
+                                aria-label={
+                                  isCircuitPreset
+                                    ? 'Load preset timer settings'
+                                    : `Auto-rest ${formatRestShort(effectiveRestSec)} — tap to change`
+                                }
+                                onClick={() => {
+                                  const exNames = draft.exercises
+                                    .map((e) => e.exerciseName)
+                                    .filter(Boolean);
+                                  if (isCircuitPreset) {
+                                    const isRotating =
+                                      preset.formatMode === 'emom_complex' &&
+                                      preset.defaultTimer?.emomMode === 'rotating';
+                                    startCircuitTimer(
+                                      preset.defaultTimer?.rounds ?? 15,
+                                      preset.defaultTimer?.workSec ?? 60,
+                                      preset.defaultTimer?.restSec ?? 0,
+                                      {
+                                        sessionLabel: preset.title,
+                                        activeExerciseNames: exNames,
+                                        rotateExercisesPerRound: isRotating,
+                                      }
+                                    );
+                                    triggerToast(`Loaded ${preset.title} timer`);
+                                  } else {
+                                    const currIdx = REST_CYCLE_OPTIONS.indexOf(
+                                      effectiveRestSec as (typeof REST_CYCLE_OPTIONS)[number]
+                                    );
+                                    const nextSec =
+                                      REST_CYCLE_OPTIONS[(currIdx + 1) % REST_CYCLE_OPTIONS.length];
+                                    setWorkoutRestOverrides((prev) => ({
+                                      ...prev,
+                                      [draft.logUuid]: nextSec,
+                                    }));
+                                    triggerToast(
+                                      `Auto-rest set to ${formatRestShort(nextSec)} for ${draft.workoutTitleSnapshot}`
+                                    );
+                                  }
+                                }}
+                                className="min-h-9 px-2.5 py-1.5 rounded-xl bg-orange-500/10 hover:bg-orange-500 hover:text-white text-orange-600 dark:text-orange-400 text-[11px] font-bold tabular-nums inline-flex items-center gap-1 transition-colors"
+                              >
+                                <Timer className="w-3.5 h-3.5" />
+                                <span>
+                                  {isCircuitPreset
+                                    ? (preset.defaultTimer.workSec ?? 60) === 0
+                                      ? `${preset.defaultTimer.rounds ?? 0} rnds · ${
+                                          (preset.defaultTimer.restSec ?? 0) === 0
+                                            ? 'No Rest'
+                                            : `${preset.defaultTimer.restSec}s rest`
+                                        }`
+                                      : `${preset.defaultTimer.rounds ?? 15}×${
+                                          preset.defaultTimer.workSec ?? 60
+                                        }s/${preset.defaultTimer.restSec ?? 0}s`
+                                    : `${formatRestShort(effectiveRestSec)} Rest`}
+                                </span>
+                              </button>
+                            );
+                          })()}
 
                         {preset && (
                           <button
@@ -2339,32 +2396,24 @@ export const LogView: React.FC = () => {
 
                                     <div className="flex items-center gap-1.5 ml-auto shrink-0">
                                       {cueNote && (
-                                        <div className="relative" data-cue-popover>
-                                          <button
-                                            type="button"
-                                            onClick={(e) => {
-                                              e.stopPropagation();
-                                              setOpenCueKey(
-                                                openCueKey === exKey ? null : exKey
-                                              );
-                                            }}
-                                            title="View coaching cue"
-                                            aria-label="View coaching cue"
-                                            className={`p-1.5 rounded-lg border transition-colors ${
-                                              openCueKey === exKey
-                                                ? 'bg-amber-400 text-slate-900 border-amber-400'
-                                                : 'bg-amber-500/15 text-amber-400 border-amber-500/35 hover:bg-amber-500/25'
-                                            }`}
-                                          >
-                                            <Lightbulb className="w-3.5 h-3.5" />
-                                          </button>
-
-                                          {openCueKey === exKey && (
-                                            <div className="coach-cue-banner absolute right-0 top-full mt-1.5 w-64 max-w-[calc(100vw-3rem)] rounded-xl border p-2.5 text-xs font-medium leading-snug break-words shadow-xl z-40">
-                                              {cueNote}
-                                            </div>
-                                          )}
-                                        </div>
+                                        <button
+                                          type="button"
+                                          onClick={(e) => {
+                                            e.stopPropagation();
+                                            setOpenCueKey(openCueKey === exKey ? null : exKey);
+                                          }}
+                                          title="Toggle coaching cue"
+                                          aria-label={`Toggle coaching cue for ${ex.exerciseName}`}
+                                          aria-expanded={openCueKey === exKey}
+                                          aria-pressed={openCueKey === exKey}
+                                          className={`min-w-9 min-h-9 rounded-xl border flex items-center justify-center transition-colors shrink-0 ${
+                                            openCueKey === exKey
+                                              ? 'bg-amber-400 text-slate-900 border-amber-400 shadow-xs'
+                                              : 'bg-amber-500/15 text-amber-500 dark:text-amber-400 border-amber-500/35 hover:bg-amber-500/25'
+                                          }`}
+                                        >
+                                          <Lightbulb className="w-4 h-4" />
+                                        </button>
                                       )}
 
                                       {/* Inline Weight Pill */}
@@ -2448,6 +2497,16 @@ export const LogView: React.FC = () => {
                                       )}
                                     </div>
                                   </div>
+
+                                  {/* Inline Expandable Coach-Note Callout (never clips on narrow mobile screens) */}
+                                  {cueNote && openCueKey === exKey && (
+                                    <div className="coach-cue-banner w-full rounded-xl border px-3 py-2 text-xs font-medium leading-relaxed break-words flex items-start gap-2">
+                                      <Lightbulb className="w-3.5 h-3.5 mt-0.5 shrink-0 opacity-85" />
+                                      <span className="min-w-0 flex-1 whitespace-pre-wrap">
+                                        {cueNote}
+                                      </span>
+                                    </div>
+                                  )}
 
                                 {/* Compact Mobility / Flow OR Sets / Complex / Ladder Row */}
                                 {ex.trackingType === 'mobility' ? (

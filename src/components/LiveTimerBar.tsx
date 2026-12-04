@@ -16,6 +16,9 @@ import {
   Maximize2,
   Flag,
   Clock,
+  Minus,
+  Plus,
+  Sparkles,
 } from 'lucide-react';
 import { useWorkoutStore } from '../store/useWorkoutStore';
 import { formatSecondsAsMmSs } from '../utils/calculations';
@@ -55,6 +58,7 @@ export const LiveTimerBar: React.FC = () => {
   const {
     timer,
     meta,
+    presets,
     draftWorkouts,
     viewportMode,
     autoRestSessionOverride,
@@ -66,6 +70,7 @@ export const LiveTimerBar: React.FC = () => {
     toggleTimerRunning,
     stepTimerBackward,
     skipTimerForward,
+    adjustActiveTimerSeconds,
     resetTimer,
     setTimerExpanded,
     setTimerFocusMode,
@@ -106,6 +111,73 @@ export const LiveTimerBar: React.FC = () => {
       draftWorkouts[0],
     [draftWorkouts]
   );
+  const activePreset = useMemo(
+    () => (activeDraft ? presets.find((p) => p.presetUuid === activeDraft.presetUuid) : undefined),
+    [presets, activeDraft]
+  );
+  const presetTimerSummary = useMemo(() => {
+    if (!activePreset) return null;
+    if (activePreset.formatMode === 'amrap') {
+      const capMin =
+        activePreset.defaultTimer?.timeCapMinutes ?? activePreset.durationMinutes ?? 10;
+      return {
+        kind: 'amrap' as const,
+        rounds: 1,
+        workSec: Math.max(60, Math.round(capMin * 60)),
+        restSec: 0,
+        label: `${capMin}m AMRAP`,
+      };
+    }
+    const dt = activePreset.defaultTimer;
+    if (!dt) return null;
+    if (dt.mode === 'circuit') {
+      const rounds = dt.rounds ?? 10;
+      const workSec = dt.workSec ?? 60;
+      const restSec = dt.restSec ?? 0;
+      const label =
+        workSec === 0
+          ? `${rounds} rnds · ${restSec === 0 ? 'No Rest' : `${restSec}s rest`}`
+          : restSec === 0
+          ? `${rounds}× ${workSec}s EMOM`
+          : `${rounds}× ${workSec}s/${restSec}s`;
+      return { kind: 'circuit' as const, rounds, workSec, restSec, label };
+    }
+    const restSec = Number(dt.restSec ?? 0);
+    if (restSec > 0) {
+      return {
+        kind: 'rest' as const,
+        rounds: 1,
+        workSec: 0,
+        restSec,
+        label: restSec >= 120 && restSec % 60 === 0 ? `${restSec / 60}m Rest` : `${restSec}s Rest`,
+      };
+    }
+    return null;
+  }, [activePreset]);
+
+  const handleAdjustTimerSeconds = (deltaSec: number) => {
+    primeAudio();
+    const res = adjustActiveTimerSeconds(deltaSec);
+    if (res.finished && soundEnabled) {
+      playTimerCue('finish');
+    }
+  };
+
+  const handleLoadPresetTimerIntoDrawer = () => {
+    if (!presetTimerSummary) return;
+    if (presetTimerSummary.kind === 'circuit') {
+      setCircuitRoundsInput(String(presetTimerSummary.rounds));
+      setCircuitWorkInput(String(presetTimerSummary.workSec));
+      setCircuitRestInput(String(presetTimerSummary.restSec));
+      setDrawerTab('circuit');
+    } else if (presetTimerSummary.kind === 'amrap') {
+      setCustomRestInput(String(presetTimerSummary.workSec));
+      setDrawerTab('rest');
+    } else {
+      setCustomRestInput(String(presetTimerSummary.restSec));
+      setDrawerTab('rest');
+    }
+  };
   const isContinuousWorkout = useMemo(() => {
     if (!activeDraft) return timer.mode === 'circuit';
     return (
@@ -640,202 +712,241 @@ export const LiveTimerBar: React.FC = () => {
               </div>
             </div>
           ) : (
-            /* HIGH-FOCUS INTERVAL / EMOM / AMRAP / COUNTDOWN RING + TWO-LINE NOW/NEXT + FLANKING SKIP CONTROLS */
-            <>
-              {/* Bold Two-Line NOW / NEXT Tracker */}
-              <div className="shrink-0 w-full max-w-md mx-auto rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-1.5 space-y-0.5">
-                <div className="flex items-center gap-2 min-w-0">
-                  <span
-                    style={{
-                      backgroundColor: `${phaseColor}24`,
-                      color: phaseColor,
-                    }}
-                    className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0"
-                  >
-                    {isPrepPhase ? 'GET READY' : 'NOW'}
-                  </span>
-                  <span className="font-display font-extrabold text-sm sm:text-base text-[var(--text-primary)] truncate">
-                    {nowStationText}
-                  </span>
-                </div>
-                <div className="flex items-center gap-2 min-w-0">
-                  <span className="px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] shrink-0">
-                    NEXT
-                  </span>
-                  <span className="text-xs font-semibold text-[var(--text-secondary)] truncate">
-                    {nextStationText}
-                  </span>
-                </div>
-              </div>
+            /* HIGH-FOCUS INTERVAL / EMOM / AMRAP vs. STANDARD REST / COUNTDOWN */
+            (() => {
+              const isIntervalFocus =
+                timer.mode === 'circuit' || Boolean(timer.isWorkCountdown);
 
-              {/* Flanking Back (<) + 220px SVG Progress Ring + Skip (>) */}
-              <div className="flex-1 min-h-0 flex items-center justify-center gap-3 sm:gap-5">
-                {/* Left (<): Restart current interval if >3s elapsed, else step back to previous interval/round */}
-                <button
-                  type="button"
-                  onClick={handleStepBack}
-                  aria-label="Restart interval or previous round"
-                  title="Restart interval (>3s elapsed) or step back (≤3s)"
-                  className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
-                >
-                  <ChevronLeft className="w-6 h-6" />
-                </button>
+              return (
+                <>
+                  {/* Bold Two-Line NOW / NEXT Tracker (Exclusively for Circuit / EMOM / AMRAP) */}
+                  {isIntervalFocus && (
+                    <div className="shrink-0 w-full max-w-md mx-auto rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-subtle)] px-3 py-1.5 space-y-0.5">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          style={{
+                            backgroundColor: `${phaseColor}24`,
+                            color: phaseColor,
+                          }}
+                          className="px-1.5 py-0.5 rounded-md text-[10px] font-extrabold uppercase tracking-wider shrink-0"
+                        >
+                          {isPrepPhase ? 'GET READY' : 'NOW'}
+                        </span>
+                        <span className="font-display font-extrabold text-sm sm:text-base text-[var(--text-primary)] truncate">
+                          {nowStationText}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="px-1.5 py-0.5 rounded-md bg-slate-200/70 dark:bg-slate-800 text-[9px] font-bold uppercase tracking-wider text-[var(--text-muted)] shrink-0">
+                          NEXT
+                        </span>
+                        <span className="text-xs font-semibold text-[var(--text-secondary)] truncate">
+                          {nextStationText}
+                        </span>
+                      </div>
+                    </div>
+                  )}
 
-                {/* Center 220px Interactive SVG Ring (Tap to Pause / Resume) */}
-                <button
-                  type="button"
-                  onClick={isRepBasedWork ? finishCircuitWorkRound : handleTogglePlayPause}
-                  aria-label={
-                    isRepBasedWork
-                      ? 'Finish round'
-                      : timer.isRunning
-                      ? 'Pause timer'
-                      : 'Resume timer'
-                  }
-                  title={
-                    isRepBasedWork
-                      ? 'Tap to finish round'
-                      : timer.isRunning
-                      ? 'Tap ring to pause'
-                      : 'Tap ring to resume'
-                  }
-                  className="relative flex items-center justify-center cursor-pointer active:scale-[0.98] transition-transform focus:outline-none group shrink-0"
-                  style={{ width: ringSize, height: ringSize }}
-                >
-                  <svg
-                    width={ringSize}
-                    height={ringSize}
-                    viewBox={`0 0 ${ringSize} ${ringSize}`}
-                    className="block"
-                    aria-hidden="true"
-                  >
-                    <circle
-                      cx={ringSize / 2}
-                      cy={ringSize / 2}
-                      r={ringRadius}
-                      fill="none"
-                      stroke="var(--border-subtle)"
-                      strokeWidth={ringStrokeWidth}
-                    />
-                    <circle
-                      cx={ringSize / 2}
-                      cy={ringSize / 2}
-                      r={ringRadius}
-                      fill="none"
-                      stroke={phaseColor}
-                      strokeWidth={ringStrokeWidth}
-                      strokeLinecap="round"
-                      strokeDasharray={ringCircumference}
-                      strokeDashoffset={ringDashOffset}
-                      transform={`rotate(-90 ${ringSize / 2} ${ringSize / 2})`}
-                      style={{
-                        transition: 'stroke-dashoffset 0.25s linear, stroke 0.25s ease',
-                      }}
-                    />
-                  </svg>
-
-                  <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3 select-none">
-                    <span
-                      className="text-[11px] font-extrabold uppercase tracking-[0.16em]"
-                      style={{ color: phaseColor }}
-                    >
-                      {!timer.isRunning && timer.remainingSec > 0 && timer.hasStartedSession
-                        ? 'PAUSED'
-                        : timer.remainingSec === 0 && !timer.isRunning
-                        ? 'DONE'
-                        : phaseBadgeLabel}
-                    </span>
-                    <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tight tabular-nums leading-none mt-1 text-[var(--text-primary)]">
-                      {isRepBasedWork
-                        ? 'REPS'
-                        : isPrepPhase
-                        ? `:${String(timer.remainingSec).padStart(2, '0')}`
-                        : formatSecondsAsMmSs(timer.remainingSec)}
-                    </span>
-                    <span className="mt-1.5 text-[10px] font-semibold text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
-                      {isRepBasedWork
-                        ? 'Tap to finish'
-                        : timer.isRunning
-                        ? 'Tap to pause'
-                        : 'Tap to start'}
-                    </span>
-                  </div>
-                </button>
-
-                {/* Right (>): Immediately advance to next phase & play transition chime */}
-                <button
-                  type="button"
-                  onClick={handleSkipForward}
-                  aria-label="Skip to next interval"
-                  title="Skip to next interval / phase"
-                  className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
-                >
-                  <ChevronRight className="w-6 h-6" />
-                </button>
-              </div>
-
-              {/* Focus Action Controls */}
-              <div className="flex items-center justify-center gap-2 shrink-0">
-                {isRepBasedWork ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      primeAudio();
-                      finishCircuitWorkRound();
-                    }}
-                    className="tactile-btn px-4 py-2 rounded-2xl text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm"
-                    style={{ backgroundColor: phaseColor }}
-                  >
-                    <Zap className="w-4 h-4" />
-                    {timer.restSec > 0
-                      ? `Finish Round (${timer.restSec}s Rest)`
-                      : 'Finish Round'}
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={handleTogglePlayPause}
-                    className="tactile-btn px-5 py-2 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 shadow-sm text-white"
-                    style={{ backgroundColor: phaseColor }}
-                  >
-                    {timer.isRunning ? (
-                      <>
-                        <Pause className="w-4 h-4" />
-                        Pause
-                      </>
-                    ) : (
-                      <>
-                        <Play className="w-4 h-4 fill-current" />
-                        {timer.hasStartedSession && timer.remainingSec > 0 ? 'Resume' : 'Start'}
-                      </>
+                  {/* Center 220px SVG Progress Ring (Flanked by < / > in Interval modes) */}
+                  <div className="flex-1 min-h-0 flex items-center justify-center gap-3 sm:gap-5">
+                    {isIntervalFocus && (
+                      <button
+                        type="button"
+                        onClick={handleStepBack}
+                        aria-label="Restart interval or previous round"
+                        title="Restart interval (>3s elapsed) or step back (≤3s)"
+                        className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
+                      >
+                        <ChevronLeft className="w-6 h-6" />
+                      </button>
                     )}
-                  </button>
-                )}
 
-                <button
-                  type="button"
-                  onClick={resetTimer}
-                  title="Reset timer"
-                  className="tactile-btn px-3.5 py-2 rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] font-bold text-xs inline-flex items-center gap-1.5"
-                >
-                  <RotateCcw className="w-3.5 h-3.5" />
-                  Reset
-                </button>
+                    {/* Center 220px Interactive SVG Ring (Tap to Pause / Resume) */}
+                    <button
+                      type="button"
+                      onClick={isRepBasedWork ? finishCircuitWorkRound : handleTogglePlayPause}
+                      aria-label={
+                        isRepBasedWork
+                          ? 'Finish round'
+                          : timer.isRunning
+                          ? 'Pause timer'
+                          : 'Resume timer'
+                      }
+                      title={
+                        isRepBasedWork
+                          ? 'Tap to finish round'
+                          : timer.isRunning
+                          ? 'Tap ring to pause'
+                          : 'Tap ring to resume'
+                      }
+                      className="relative flex items-center justify-center cursor-pointer active:scale-[0.98] transition-transform focus:outline-none group shrink-0"
+                      style={{ width: ringSize, height: ringSize }}
+                    >
+                      <svg
+                        width={ringSize}
+                        height={ringSize}
+                        viewBox={`0 0 ${ringSize} ${ringSize}`}
+                        className="block"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx={ringSize / 2}
+                          cy={ringSize / 2}
+                          r={ringRadius}
+                          fill="none"
+                          stroke="var(--border-subtle)"
+                          strokeWidth={ringStrokeWidth}
+                        />
+                        <circle
+                          cx={ringSize / 2}
+                          cy={ringSize / 2}
+                          r={ringRadius}
+                          fill="none"
+                          stroke={phaseColor}
+                          strokeWidth={ringStrokeWidth}
+                          strokeLinecap="round"
+                          strokeDasharray={ringCircumference}
+                          strokeDashoffset={ringDashOffset}
+                          transform={`rotate(-90 ${ringSize / 2} ${ringSize / 2})`}
+                          style={{
+                            transition: 'stroke-dashoffset 0.25s linear, stroke 0.25s ease',
+                          }}
+                        />
+                      </svg>
 
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTimerFocusMode(false);
-                    setTimerExpanded(true);
-                  }}
-                  title="Timer presets & settings"
-                  className="tactile-btn px-3 py-2 rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-bold text-xs inline-flex items-center gap-1"
-                >
-                  <ChevronDown className="w-3.5 h-3.5" />
-                  Settings
-                </button>
-              </div>
-            </>
+                      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-4 select-none">
+                        <span
+                          className="text-[11px] font-extrabold uppercase tracking-[0.16em]"
+                          style={{ color: phaseColor }}
+                        >
+                          {!timer.isRunning && timer.remainingSec > 0 && timer.hasStartedSession
+                            ? 'PAUSED'
+                            : timer.remainingSec === 0 && !timer.isRunning
+                            ? 'DONE'
+                            : phaseBadgeLabel}
+                        </span>
+                        <span className="text-5xl sm:text-6xl font-mono font-extrabold tracking-tight tabular-nums leading-none mt-1 text-[var(--text-primary)]">
+                          {isRepBasedWork
+                            ? 'REPS'
+                            : isPrepPhase
+                            ? `:${String(timer.remainingSec).padStart(2, '0')}`
+                            : formatSecondsAsMmSs(timer.remainingSec)}
+                        </span>
+                        {!isIntervalFocus && (timer.setContextLabel || timer.sessionLabel) ? (
+                          <span className="mt-1.5 text-[11px] font-semibold text-[var(--text-secondary)] truncate max-w-[165px]">
+                            {timer.setContextLabel || timer.sessionLabel}
+                          </span>
+                        ) : (
+                          <span className="mt-1.5 text-[10px] font-semibold text-[var(--text-muted)] group-hover:text-[var(--text-primary)] transition-colors">
+                            {isRepBasedWork
+                              ? 'Tap to finish'
+                              : timer.isRunning
+                              ? 'Tap to pause'
+                              : 'Tap to start'}
+                          </span>
+                        )}
+                      </div>
+                    </button>
+
+                    {isIntervalFocus && (
+                      <button
+                        type="button"
+                        onClick={handleSkipForward}
+                        aria-label="Skip to next interval"
+                        title="Skip to next interval / phase"
+                        className="tactile-btn w-12 h-12 rounded-full bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 text-[var(--text-primary)] flex items-center justify-center shrink-0 shadow-sm transition-colors"
+                      >
+                        <ChevronRight className="w-6 h-6" />
+                      </button>
+                    )}
+                  </div>
+
+                  {/* Live Delta Override Pills (Standard Rest / Countdown Mode) */}
+                  {!isIntervalFocus && (
+                    <div className="flex items-center justify-center gap-2 shrink-0">
+                      {[
+                        { label: '-30s', delta: -30 },
+                        { label: '-15s', delta: -15 },
+                        { label: '+15s', delta: 15 },
+                        { label: '+30s', delta: 30 },
+                      ].map((adj) => (
+                        <button
+                          key={adj.label}
+                          type="button"
+                          onClick={() => handleAdjustTimerSeconds(adj.delta)}
+                          aria-label={`${adj.delta > 0 ? 'Add' : 'Subtract'} ${Math.abs(adj.delta)} seconds`}
+                          className="tactile-pill min-h-9 px-3 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500/60 hover:text-orange-500 text-xs font-mono font-bold tabular-nums text-[var(--text-primary)] transition-colors"
+                        >
+                          {adj.label}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Focus Action Controls */}
+                  <div className="flex items-center justify-center gap-2 shrink-0">
+                    {isRepBasedWork ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          primeAudio();
+                          finishCircuitWorkRound();
+                        }}
+                        className="tactile-btn min-h-10 px-4 py-2 rounded-2xl text-white font-bold text-xs inline-flex items-center gap-1.5 shadow-sm"
+                        style={{ backgroundColor: phaseColor }}
+                      >
+                        <Zap className="w-4 h-4" />
+                        {timer.restSec > 0
+                          ? `Finish Round (${timer.restSec}s Rest)`
+                          : 'Finish Round'}
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleTogglePlayPause}
+                        className="tactile-btn min-h-10 px-5 py-2 rounded-2xl font-bold text-xs inline-flex items-center gap-1.5 shadow-sm text-white"
+                        style={{ backgroundColor: phaseColor }}
+                      >
+                        {timer.isRunning ? (
+                          <>
+                            <Pause className="w-4 h-4" />
+                            Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play className="w-4 h-4 fill-current" />
+                            {timer.hasStartedSession && timer.remainingSec > 0 ? 'Resume' : 'Start'}
+                          </>
+                        )}
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={resetTimer}
+                      title="Reset timer"
+                      className="tactile-btn min-h-10 px-3.5 py-2 rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] font-bold text-xs inline-flex items-center gap-1.5"
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                      Reset
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTimerFocusMode(false);
+                        setTimerExpanded(true);
+                      }}
+                      title="Timer presets & settings"
+                      className="tactile-btn min-h-10 px-3 py-2 rounded-2xl bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] font-bold text-xs inline-flex items-center gap-1"
+                    >
+                      <ChevronDown className="w-3.5 h-3.5" />
+                      Settings
+                    </button>
+                  </div>
+                </>
+              );
+            })()
           )}
         </div>
       </section>
@@ -956,7 +1067,10 @@ export const LiveTimerBar: React.FC = () => {
                       title={`Start ${sec}s rest countdown`}
                       onClick={() => {
                         primeAudio();
-                        startRestTimer(sec);
+                        startRestTimer(sec, {
+                          skipPrep: true,
+                          sessionLabel: activeDraft?.workoutTitleSnapshot,
+                        });
                       }}
                       className="tactile-pill px-2 py-1 text-xs font-semibold tabular-nums rounded-lg bg-slate-100 hover:bg-orange-500 hover:text-white dark:bg-slate-800 dark:hover:bg-orange-500 transition-colors"
                     >
@@ -1144,11 +1258,33 @@ export const LiveTimerBar: React.FC = () => {
                 </div>
               </div>
 
-              {/* Rest / Countdown Presets */}
+              {/* One-Tap Workout Preset Timer Pull */}
+              {presetTimerSummary && (
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-orange-500/10 border border-orange-500/30">
+                  <div className="min-w-0">
+                    <div className="text-[10px] font-bold uppercase tracking-wider text-orange-600 dark:text-orange-400">
+                      Active Workout Prescription
+                    </div>
+                    <div className="text-xs font-bold text-[var(--text-primary)] truncate tabular-nums">
+                      {activePreset?.title} · {presetTimerSummary.label}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleLoadPresetTimerIntoDrawer}
+                    className="tactile-pill min-h-9 px-3 rounded-xl bg-orange-500 hover:bg-orange-600 text-white text-xs font-bold inline-flex items-center gap-1.5 shrink-0 shadow-xs transition-colors"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Load Preset Timer
+                  </button>
+                </div>
+              )}
+
+              {/* Rest / Countdown Presets (Instant-Start on single tap) */}
               {drawerTab === 'rest' && (
                 <div className="space-y-1.5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                    Quick Rest &amp; Countdown Presets
+                    Quick Rest Presets (Tap to Start Instantly)
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5">
                     {[
@@ -1164,9 +1300,12 @@ export const LiveTimerBar: React.FC = () => {
                         type="button"
                         onClick={() => {
                           primeAudio();
-                          startRestTimer(preset.sec);
+                          startRestTimer(preset.sec, {
+                            skipPrep: true,
+                            sessionLabel: activeDraft?.workoutTitleSnapshot,
+                          });
                         }}
-                        className={`px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums transition-all ${
+                        className={`tactile-pill min-h-9 px-3 py-1.5 rounded-xl text-xs font-bold tabular-nums transition-all ${
                           timer.mode === 'rest' &&
                           (timer.postPrepSec || timer.totalPhaseSec) === preset.sec
                             ? 'bg-orange-500 text-white shadow-sm'
@@ -1183,33 +1322,37 @@ export const LiveTimerBar: React.FC = () => {
                         min={0}
                         max={3600}
                         value={customRestInput}
+                        aria-label="Custom rest seconds"
                         onChange={(e) => setCustomRestInput(e.target.value)}
                         onBlur={() => setCustomRestInput(String(parseOrZero(customRestInput)))}
-                        className="w-16 px-2 py-1 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-center"
+                        className="w-16 min-h-9 px-2 py-1 text-xs font-mono tabular-nums rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-center"
                       />
                       <button
                         type="button"
                         onClick={() => {
                           primeAudio();
-                          startRestTimer(parseOrZero(customRestInput));
+                          startRestTimer(parseOrZero(customRestInput), {
+                            skipPrep: true,
+                            sessionLabel: activeDraft?.workoutTitleSnapshot,
+                          });
                         }}
-                        className="px-2.5 py-1 text-xs font-semibold rounded-lg bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] hover:bg-orange-500 hover:text-white transition-colors"
+                        className="min-h-9 px-2.5 py-1 text-xs font-semibold rounded-lg bg-[var(--bg-inset)] border border-[var(--border-card)] text-[var(--text-primary)] hover:bg-orange-500 hover:text-white transition-colors"
                       >
-                        Set Sec
+                        Start Sec
                       </button>
                     </div>
                   </div>
                 </div>
               )}
 
-              {/* Circuit / EMOM Builder */}
+              {/* Circuit / EMOM Builder with Inline -/+ Steppers */}
               {drawerTab === 'circuit' && (
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-1.5">
                     <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-                      Circuit / EMOM Intervals (0s Work = Rep-Based, 0s Rest = EMOM)
+                      Circuit / EMOM Intervals (Tap Preset to Start Instantly)
                     </span>
-                    <div className="flex gap-1">
+                    <div className="flex gap-1.5">
                       <button
                         type="button"
                         onClick={() => {
@@ -1225,7 +1368,7 @@ export const LiveTimerBar: React.FC = () => {
                             rotateExercisesPerRound: true,
                           });
                         }}
-                        className="text-[11px] px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold hover:bg-orange-500/20"
+                        className="tactile-pill text-[11px] px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 font-bold hover:bg-orange-500 hover:text-white transition-colors"
                       >
                         15m EMOM
                       </button>
@@ -1244,62 +1387,149 @@ export const LiveTimerBar: React.FC = () => {
                             rotateExercisesPerRound: true,
                           });
                         }}
-                        className="text-[11px] px-2 py-0.5 rounded bg-orange-500/10 text-orange-600 dark:text-orange-400 font-semibold hover:bg-orange-500/20"
+                        className="tactile-pill text-[11px] px-2.5 py-1 rounded-lg bg-orange-500/15 text-orange-600 dark:text-orange-400 font-bold hover:bg-orange-500 hover:text-white transition-colors"
                       >
                         12× 40s/20s
                       </button>
                     </div>
                   </div>
 
-                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 items-end">
+                  <div className="grid grid-cols-1 sm:grid-cols-4 gap-2 items-end">
+                    {/* Rounds Stepper */}
                     <div>
                       <label className="block text-[10px] font-semibold text-slate-500 mb-0.5">
                         Rounds
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={100}
-                        value={circuitRoundsInput}
-                        onChange={(e) => setCircuitRoundsInput(e.target.value)}
-                        onBlur={() =>
-                          setCircuitRoundsInput(String(parseOrZero(circuitRoundsInput)))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono font-bold tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
-                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Decrease rounds"
+                          onClick={() =>
+                            setCircuitRoundsInput(
+                              String(Math.max(1, parseOrZero(circuitRoundsInput) - 1))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500 flex items-center justify-center shrink-0"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={100}
+                          aria-label="Rounds"
+                          value={circuitRoundsInput}
+                          onChange={(e) => setCircuitRoundsInput(e.target.value)}
+                          onBlur={() =>
+                            setCircuitRoundsInput(String(parseOrZero(circuitRoundsInput)))
+                          }
+                          className="w-full min-h-9 px-2 py-1 text-xs font-mono font-bold tabular-nums text-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Increase rounds"
+                          onClick={() =>
+                            setCircuitRoundsInput(
+                              String(Math.min(100, parseOrZero(circuitRoundsInput) + 1))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-orange-500 flex items-center justify-center shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Work (sec) Stepper */}
                     <div>
                       <label className="block text-[10px] font-semibold text-emerald-600 dark:text-emerald-400 mb-0.5">
                         Work (sec)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={3600}
-                        value={circuitWorkInput}
-                        onChange={(e) => setCircuitWorkInput(e.target.value)}
-                        onBlur={() =>
-                          setCircuitWorkInput(String(parseOrZero(circuitWorkInput)))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono font-bold tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
-                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Decrease work seconds by 5"
+                          onClick={() =>
+                            setCircuitWorkInput(
+                              String(Math.max(0, parseOrZero(circuitWorkInput) - 5))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-emerald-500 flex items-center justify-center shrink-0"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={3600}
+                          aria-label="Work seconds"
+                          value={circuitWorkInput}
+                          onChange={(e) => setCircuitWorkInput(e.target.value)}
+                          onBlur={() =>
+                            setCircuitWorkInput(String(parseOrZero(circuitWorkInput)))
+                          }
+                          className="w-full min-h-9 px-2 py-1 text-xs font-mono font-bold tabular-nums text-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Increase work seconds by 5"
+                          onClick={() =>
+                            setCircuitWorkInput(
+                              String(Math.min(3600, parseOrZero(circuitWorkInput) + 5))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-emerald-500 flex items-center justify-center shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
+
+                    {/* Rest (sec) Stepper */}
                     <div>
                       <label className="block text-[10px] font-semibold text-sky-600 dark:text-sky-400 mb-0.5">
                         Rest (sec)
                       </label>
-                      <input
-                        type="number"
-                        min={0}
-                        max={3600}
-                        value={circuitRestInput}
-                        onChange={(e) => setCircuitRestInput(e.target.value)}
-                        onBlur={() =>
-                          setCircuitRestInput(String(parseOrZero(circuitRestInput)))
-                        }
-                        className="w-full px-2.5 py-1.5 text-xs font-mono font-bold tabular-nums rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
-                      />
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Decrease rest seconds by 5"
+                          onClick={() =>
+                            setCircuitRestInput(
+                              String(Math.max(0, parseOrZero(circuitRestInput) - 5))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-sky-500 flex items-center justify-center shrink-0"
+                        >
+                          <Minus className="w-3.5 h-3.5" />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={3600}
+                          aria-label="Rest seconds"
+                          value={circuitRestInput}
+                          onChange={(e) => setCircuitRestInput(e.target.value)}
+                          onBlur={() =>
+                            setCircuitRestInput(String(parseOrZero(circuitRestInput)))
+                          }
+                          className="w-full min-h-9 px-2 py-1 text-xs font-mono font-bold tabular-nums text-center rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Increase rest seconds by 5"
+                          onClick={() =>
+                            setCircuitRestInput(
+                              String(Math.min(3600, parseOrZero(circuitRestInput) + 5))
+                            )
+                          }
+                          className="min-w-9 min-h-9 rounded-xl bg-[var(--bg-inset)] border border-[var(--border-card)] hover:border-sky-500 flex items-center justify-center shrink-0"
+                        >
+                          <Plus className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
+
                     <button
                       type="button"
                       onClick={() => {
@@ -1318,7 +1548,7 @@ export const LiveTimerBar: React.FC = () => {
                           }
                         );
                       }}
-                      className="py-1.5 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-semibold text-xs flex items-center justify-center gap-1 shadow-sm transition-colors"
+                      className="h-10 px-3 rounded-xl bg-emerald-500 hover:bg-emerald-600 text-white font-bold text-xs flex items-center justify-center gap-1 shadow-sm transition-colors"
                     >
                       <Zap className="w-3.5 h-3.5" /> Start
                     </button>

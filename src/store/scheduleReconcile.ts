@@ -20,6 +20,88 @@ export type RebuildLogDraftFactory = (
   now: string
 ) => WorkoutLog;
 
+/**
+ * Deterministic log ID for auto-seeded drafts created from a scheduled item so
+ * concurrent schedule hydration + Firestore snapshots remain idempotent.
+ */
+export function buildDeterministicScheduledLogUuid(
+  date: string,
+  scheduleItemUuid: string
+): string {
+  return `sched-log-${date}-${scheduleItemUuid}`;
+}
+
+/**
+ * Deduplicates active DraftWorkoutCard / WorkoutLog arrays for a date so
+ * concurrent hydration or snapshot listeners never produce duplicate cards for
+ * the same `(date, scheduleItemUuid)` or `(date, presetUuid, slotRole)`.
+ */
+export function deduplicateDraftsForDate<
+  T extends WorkoutLog & { isSaved?: boolean; slotRole?: string }
+>(drafts: T[], schedules: Record<string, DailySchedule>): T[] {
+  if (!Array.isArray(drafts) || drafts.length <= 1) return drafts || [];
+
+  const isBetterDraft = (a: T, b: T): boolean => {
+    if (Boolean(a.isSaved) !== Boolean(b.isSaved)) return Boolean(a.isSaved);
+    return isBetterLogCandidate(a, b);
+  };
+
+  // Pass 1: Deduplicate identical logUuid or scheduleItemUuid
+  const byPrimaryKey = new Map<string, T>();
+  const primaryOrder: string[] = [];
+
+  for (const d of drafts) {
+    const isBite = Boolean(d.isBiteSize || d.slotRole === 'Bite-Size');
+    const key = isBite
+      ? `bite::${d.logUuid}`
+      : d.scheduleItemUuid
+      ? `sched::${d.date}::${d.scheduleItemUuid}`
+      : `log::${d.logUuid}`;
+    const existing = byPrimaryKey.get(key);
+    if (!existing) {
+      byPrimaryKey.set(key, d);
+      primaryOrder.push(key);
+    } else if (isBetterDraft(d, existing)) {
+      byPrimaryKey.set(key, d);
+    }
+  }
+
+  const pass1 = primaryOrder.map((k) => byPrimaryKey.get(k)!);
+
+  // Pass 2: Deduplicate identical (date, presetUuid, slotRole) unless the day's
+  // schedule explicitly contains multiple slots for the same presetUuid.
+  const result: T[] = [];
+  const seenByPresetSlot = new Map<string, number>();
+
+  for (const d of pass1) {
+    const isBite = Boolean(d.isBiteSize || d.slotRole === 'Bite-Size');
+    if (isBite) {
+      result.push(d);
+      continue;
+    }
+
+    const dayItems = schedules[d.date]?.items || [];
+    const scheduledCountForPreset = dayItems.filter(
+      (it) => it.presetUuid === d.presetUuid
+    ).length;
+    const slotKey = (d.slotRole || 'Primary').trim().toLowerCase();
+    const compositeKey =
+      scheduledCountForPreset > 1 && d.scheduleItemUuid
+        ? `${d.date}::${d.presetUuid}::${d.scheduleItemUuid}`
+        : `${d.date}::${d.presetUuid}::${slotKey}`;
+
+    const existingIdx = seenByPresetSlot.get(compositeKey);
+    if (existingIdx === undefined) {
+      seenByPresetSlot.set(compositeKey, result.length);
+      result.push(d);
+    } else if (isBetterDraft(d, result[existingIdx])) {
+      result[existingIdx] = d;
+    }
+  }
+
+  return result;
+}
+
 export function hasLoggedWorkoutData(
   log: Pick<
     WorkoutLog,
